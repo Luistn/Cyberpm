@@ -1,3 +1,10 @@
+# v1.7.33
+
+- Ao abrir uma evidência de CTF, o CyberPM seleciona a ferramenta e mostra no terminal as etapas da leitura local, a saída e a origem da flag.
+- O painel extrai ZIPs automaticamente e informa quando a extração manual é dispensável. Arrastar e soltar funciona com o pacote tkdnd.
+- Na janela do CTF, 111 liga a IA automática, 222 desliga e 333 consulta uma vez. A bolinha ao lado de Abrir desafio indica a preferência salva.
+- URLs abrem em Web e sessão, com uma leitura inicial do status e dos cabeçalhos do endereço informado.
+
 # v1.7.32
 
 - A importação de CTF abre a aba correspondente à primeira evidência e mostra o roteiro de ferramentas para todos os arquivos da pasta ou do ZIP.

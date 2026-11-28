@@ -44,7 +44,7 @@ class AutosolveTests(unittest.TestCase):
             with patch('ctf_autosolve.run_tool', return_value='CTF{captura_local}') as tool:
                 result = autosolve.run_pipeline(path)
         self.assertEqual(result['kind'], 'capture')
-        self.assertEqual(tool.call_count, 5)
+        self.assertEqual(tool.call_count, 1)
         self.assertIn('dns.qry.name', tool.call_args_list[0].args[0])
         self.assertIn('CTF{captura_local}', autosolve.format_report(result))
 
@@ -59,6 +59,19 @@ class AutosolveTests(unittest.TestCase):
         self.assertFalse(autosolve.parse_ai_answer(raw)['encontrada'])
         self.assertTrue(autosolve.parse_ai_answer(raw, evidence='flag CTF{x}')['encontrada'])
         self.assertFalse(autosolve.parse_ai_answer(raw, evidence='flag CTF{xyz}')['encontrada'])
+
+    def test_verifies_encoded_evidence_and_limits_replay_to_offline_actions(self):
+        raw = ('{"encontrada": true, "flag": "CTF{mapa}", "steps": ['
+               '{"tool": "Codificação", "action": "Converter", "file": "pista.txt", '
+               '"fields": {"operation": "Hexadecimal → texto", "extra": "ignored"}},'
+               '{"tool": "Web e sessão", "action": "Executar"}, "leia o arquivo"]}')
+        answer = autosolve.parse_ai_answer(raw, result={'texts': [('pista.txt', '4354467b6d6170617d')]})
+        self.assertTrue(answer['encontrada'])
+        self.assertEqual(answer['verification'], 'decodificada')
+        self.assertEqual(answer['where'], 'pista.txt')
+        self.assertEqual(answer['steps'][0]['fields'], {'operation': 'Hexadecimal → texto'})
+        self.assertEqual(answer['steps'][1]['action'], '')
+        self.assertEqual(answer['steps'][2]['explain'], 'leia o arquivo')
 
     def test_ai_redacts_credentials_and_uses_settings(self):
         result = {'source': '/tmp/a.txt', 'kind': 'text', 'flags': [], 'steps': [],

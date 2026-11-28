@@ -172,7 +172,7 @@ class ImportCtfWindow(tk.Toplevel):
                   'Aqui você pode importar a evidência, um ZIP, uma pasta ou uma URL HTTP(S). '
                   'O enunciado é lido de README/enunciado ou do manifesto opcional ctf.json. '
                   'Os pacotes são copiados para ~/.config/cyberpm/ctf-imports.',wraplength=960).pack(anchor='w',pady=(0,8))
-        ttk.Label(frame,text='A evidência abre na ferramenta correspondente. Para consultar a IA, use ✦ no painel CTF.',
+        ttk.Label(frame,text='A evidência abre na ferramenta correspondente.',
                   wraplength=960).pack(anchor='w',pady=(0,6))
         self.source = tk.StringVar()
         row = ttk.Frame(frame)
@@ -272,16 +272,20 @@ class ImportCtfWindow(tk.Toplevel):
         self.stop.clear()
         self.import_button.configure(state='disabled')
         self.stop_button.configure(state='normal')
-        self.status.set('Importando arquivos…')
+        self.status.set('Importando arquivos. O CyberPM extrai ZIPs automaticamente.')
         def worker():
             try:
-                is_package = is_zip or source.is_dir() or zipfile.is_zipfile(source)
+                archive = source.is_file() and (is_zip or zipfile.is_zipfile(source))
+                is_package = archive or source.is_dir()
                 if is_package:
                     info = import_package(source,limit_mib=limit,stop=self.stop,zip_password=password)
                 else:
                     info = {'root':source.parent,'title':source.name,'description':'Evidência individual selecionada.',
                             'instructions':'Escolha a ferramenta e clique em Usar arquivo na ferramenta.',
                             'readme':'','url':'','setup':[],'files':[source]}
+                info['extraction_note'] = (
+                    'ZIP extraído pelo CyberPM. Não precisa descompactar manualmente.'
+                    if archive else 'Evidência pronta. Não precisa extrair um ZIP.')
                 info['analysis_source'] = info['root'] if is_package else source
                 info['guides'] = {}
                 for path in info['files']:
@@ -347,6 +351,8 @@ class ImportCtfWindow(tk.Toplevel):
             self.tree.insert('', 'end',iid=key,text=name,
                              values=(path.stat().st_size, info['guides'][path][0]))
         text = info['title']+'\n\n'+info['description']+'\n\n'+info['instructions']
+        if info.get('extraction_note'):
+            text = info['extraction_note'] + '\n\n' + text
         if info['readme']:
             text += '\n\nENUNCIADO / README\n'+info['readme']
         text += '\n\nPasta do laboratório\n'+str(info['root'])
