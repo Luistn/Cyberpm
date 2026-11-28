@@ -219,6 +219,8 @@ class Cyberpm:
         root.bind_class('Treeview','<Control-C>',self.copy_panel)
         root.bind_all('<Control-d>', self.open_deepseek)
         root.bind_all('<Control-D>', self.open_deepseek)
+        root.bind_all('<Control-l>', self.open_deepseek_credentials)
+        root.bind_all('<Control-L>', self.open_deepseek_credentials)
         root.bind_all('<F1>', self.open_ctf_manual)
         self.refresh_ports()
         if self.output_dir: self.report_btn.configure(state='normal')
@@ -512,13 +514,18 @@ class Cyberpm:
                 pass
         return '\n\n'.join(parts)
 
-    def open_deepseek(self, _event=None):
+    def open_deepseek(self, _event=None, *, credentials=False):
         window = getattr(self, 'deepseek_window', None)
-        if window is not None and window.winfo_exists():
-            window.lift()
-            return 'break' if _event else window
-        self.deepseek_window = DeepSeekAssistant(self.root, self.deepseek_context)
-        return 'break' if _event else self.deepseek_window
+        if window is None or not window.winfo_exists():
+            window = self.deepseek_window = DeepSeekAssistant(self.root, self.deepseek_context)
+        if credentials:
+            window.focus_api_key()
+        else:
+            window.focus_prompt()
+        return 'break' if _event is not None else window
+
+    def open_deepseek_credentials(self, event=None):
+        return self.open_deepseek(event, credentials=True)
 
     def open_bounty_guide(self):
         from tool_guide.window import BountyWindow

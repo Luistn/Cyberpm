@@ -148,28 +148,51 @@ class ImportWindowTests(unittest.TestCase):
         self.root.destroy()
         self.directory.cleanup()
 
-    def test_open_and_solve_displays_flag_from_zipped_evidence(self):
-        source = Path(self.directory.name) / 'challenge.zip'
+    def test_open_zip_routes_to_manual_decoder_without_revealing_flag(self):
+        root = Path(self.directory.name)
+        source = root / 'challenge.zip'
         with zipfile.ZipFile(source, 'w') as package:
             package.writestr('evidence.b64', 'Q1RGe2V4YW1wbGV9')
         panel = CtfWindow(self.root)
         try:
-            with patch('ctf_window.filedialog.askopenfilename', return_value=str(source)):
+            with patch('ctf_window.filedialog.askopenfilename', return_value=str(source)), \
+                 patch('ctf_import_window.import_package', side_effect=lambda path, **kw:
+                       import_package(path, root / 'imports', **kw)), \
+                 patch('ctf_autosolve.run_pipeline') as analyze:
                 panel.choose_ctf_to_solve()
-            deadline = time.monotonic() + 3
-            while panel.busy and time.monotonic() < deadline:
-                self.root.update()
-                time.sleep(.02)
-            self.assertFalse(panel.busy)
+                self.wait_for(lambda: not panel.import_window.busy)
+                analyze.assert_not_called()
+            self.assertEqual(panel.current_tab, 'Codificação')
+            self.assertEqual(panel.input_text.get('1.0', 'end-1c'), 'Q1RGe2V4YW1wbGV9')
+            self.assertEqual(panel.flag_value.get(), '')
+            self.assertIn('base64 --decode', panel.output.get('1.0', 'end'))
+            panel.decode()
+            self.wait_for(lambda: not panel.busy)
             self.assertIn('CTF{example}', panel.output.get('1.0', 'end'))
-            self.assertIn('Decodifiquei o arquivo usando Base64', panel.output.get('1.0', 'end'))
-            self.assertEqual(panel.output.cget('background'), '#080a0e')
-            self.assertTrue(panel.output.tag_ranges('ctf-command'))
-            with patch('ctf_window.show_document') as show:
-                panel.trace_button.invoke()
-            self.assertIn('base64.b64decode', show.call_args.args[3])
         finally:
             panel.close()
+
+    def test_file_signature_routes_to_capture_without_running_tool(self):
+        source = Path(self.directory.name) / 'captura.bin'
+        source.write_bytes(bytes.fromhex('d4c3b2a1'))
+        panel = CtfWindow(self.root)
+        try:
+            with patch('ctf_window.filedialog.askopenfilename', return_value=str(source)), \
+                 patch('ctf_autosolve.run_tool') as run_tool:
+                panel.choose_ctf_to_solve()
+                run_tool.assert_not_called()
+            self.assertEqual(panel.current_tab, 'Capturas')
+            self.assertEqual(panel.capture.get(), str(source))
+            self.assertIn('tshark', panel.output.get('1.0', 'end'))
+        finally:
+            panel.close()
+
+    def wait_for(self, finished):
+        deadline = time.monotonic() + 3
+        while not finished() and time.monotonic() < deadline:
+            self.root.update()
+            time.sleep(.02)
+        self.assertTrue(finished())
 
     def test_assistant_displays_fallback_in_panel_without_opening_window(self):
         source = Path(self.directory.name) / 'evidence.txt'
@@ -195,7 +218,7 @@ class ImportWindowTests(unittest.TestCase):
         finally:
             panel.close()
 
-    def test_lab_ip_and_keyboard_clues_use_ctf_panel(self):
+    def test_lab_ip_and_ai_shortcuts_use_ctf_panel(self):
         panel = CtfWindow(self.root)
         try:
             panel.select_tab('Web e sessão')
@@ -207,6 +230,16 @@ class ImportWindowTests(unittest.TestCase):
             self.root.update()
             panel.event_generate('<Control-d>')
             self.root.update()
+            terminal = panel.ai_terminal
+            self.assertTrue(terminal.winfo_exists())
+            self.assertIs(terminal.focus_get(), terminal.prompt)
+            terminal.prompt.event_generate('<Control-l>')
+            self.root.update()
+            self.assertIs(terminal.focus_get(), terminal.key_entry)
+            terminal.key_entry.event_generate('<Control-d>')
+            self.root.update()
+            self.assertIs(terminal.focus_get(), terminal.prompt)
+            panel.show_ctf_clues()
             self.assertEqual(panel.clues_panel.winfo_manager(), 'pack')
             with patch('ctf_import_window.load_config', return_value={'api_key': 'test'}), \
                     patch('ctf_import_window.analyze_evidence', return_value='Resposta da pista.') as analyze:
@@ -244,40 +277,80 @@ class ImportWindowTests(unittest.TestCase):
             self.window.commands()
         self.assertIn('http.server 8765',show.call_args.args[3])
 
-    def test_zip_routes_files_and_shows_deepseek_in_destination(self):
+    def test_folder_lists_each_route_and_loads_encoding_without_extension(self):
+        root = Path(self.directory.name)
+        source = root / 'evidencias'
+        source.mkdir()
+        (source / 'pista.txt').write_text('4354467b6d6170617d')
+        (source / 'acesso.log').write_text('Registro de acesso')
+        (source / 'figura.png').write_bytes(b'\x89PNG')
+        panel = CtfWindow(self.root)
+        try:
+            importer = panel.open_importer()
+            importer.source.set(str(source))
+            with patch('ctf_import_window.import_package', side_effect=lambda path, **kw:
+                       import_package(path, root / 'imports', **kw)):
+                importer.start()
+                self.wait_for(lambda: not importer.busy)
+            self.assertEqual(panel.current_tab, 'Logs')
+            output = panel.output.get('1.0', 'end')
+            self.assertIn('pista.txt → Codificação', output)
+            self.assertIn('Hexadecimal → texto', output)
+            self.assertIn('figura.png → Arquivos', output)
+            self.assertIn('Metadados ExifTool', output)
+            row = next(key for key, path in importer.files.items() if path.name == 'pista.txt')
+            importer.tree.selection_set(row)
+            importer.selected()
+            importer.send_file()
+            self.assertEqual(panel.current_tab, 'Codificação')
+            self.assertEqual(panel.operation.get(), 'Hexadecimal → texto')
+            self.assertEqual(panel.input_text.get('1.0', 'end-1c'), '4354467b6d6170617d')
+
+            importer.source.set('https://example.test/desafio')
+            importer.start()
+            self.assertEqual(panel.current_tab, 'Web e sessão')
+            self.assertEqual(panel.url.get(), 'https://example.test/desafio')
+            self.assertIsNone(panel.solver_source)
+        finally:
+            panel.close()
+
+    def test_import_ai_button_explains_how_to_repeat_in_the_same_tab(self):
         root = Path(self.directory.name)
         source = root / 'mixed.zip'
         with zipfile.ZipFile(source, 'w') as package:
             package.writestr('notes.txt', 'Exemplo')
-            package.writestr('encoded.b64', 'Q1RGe2V4YW1wbGV9')
+            package.writestr('encoded.b64', 'Q1RGe3ZhbG9yX2xvY2FsXzIwMjZ9')
         panel = CtfWindow(self.root)
-        panel.withdraw()
         try:
             importer = panel.open_importer()
-            importer.withdraw()
             importer.source.set(str(source))
             with patch('ctf_import_window.load_config', return_value={'api_key': 'test'}), \
                  patch('ctf_import_window.import_package', side_effect=lambda s, **kw:
                        import_package(s, root / 'imports', **kw)), \
-                 patch('ctf_import_window.chat_completion', return_value='CTF{example}'):
+                 patch('ctf_autosolve.ai_solve', return_value={
+                     'encontrada': True, 'flag': 'CTF{valor_local_2026}', 'confidence': 'alta',
+                     'reasoning': 'A flag saiu da decodificação de encoded.b64.',
+                     'steps': ['Na aba Codificação, selecione Base64 → texto.', 'Clique em Converter.'],
+                     'next': '',
+                 }) as solve:
                 importer.start()
-                deadline = time.monotonic() + 3
-                while time.monotonic() < deadline:
-                    self.root.update()
-                    if importer.info and importer.info.get('deepseek_answer'):
-                        break
-                    time.sleep(.02)
+                self.wait_for(lambda: not importer.busy)
+                solve.assert_not_called()
+                self.assertFalse(panel.busy)
+                self.assertEqual(panel.current_tab, 'Codificação')
+                self.assertEqual(panel.flag_value.get(), '')
+                panel.resolve_with_ai()
+                self.wait_for(lambda: not panel.busy)
+                solve.assert_called_once()
+                self.assertEqual(Path(solve.call_args.args[0]), importer.info['root'])
             self.assertEqual(panel.current_tab, 'Codificação')
-            self.assertEqual(panel.input_text.get('1.0', 'end-1c'), 'Q1RGe2V4YW1wbGV9')
-            with patch('ctf_window.show_document') as show:
-                panel.show_import_guide()
-            self.assertIn('base64 --decode', show.call_args.args[3])
-            self.assertIn('CTF{example}', show.call_args.args[3])
-            row = next(key for key, path in importer.files.items() if path.name == 'notes.txt')
-            importer.tree.selection_set(row)
-            importer.selected()
-            importer.send_file()
-            self.assertEqual(panel.current_tab, 'Arquivos')
+            self.assertEqual(panel.flag_value.get(), 'CTF{valor_local_2026}')
+            output = panel.output.get('1.0', 'end')
+            self.assertIn('Como repetir na ferramenta', output)
+            self.assertIn('2. Clique em Converter.', output)
+            with patch('ctf_window.write_text') as clipboard:
+                panel.copy_flag()
+            clipboard.assert_called_once_with(panel, 'CTF{valor_local_2026}')
         finally:
             panel.close()
 

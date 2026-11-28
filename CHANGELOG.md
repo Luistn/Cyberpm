@@ -1,3 +1,9 @@
+# v1.7.32
+
+- A importação de CTF abre a aba correspondente à primeira evidência e mostra o roteiro de ferramentas para todos os arquivos da pasta ou do ZIP.
+- A aba Codificação preenche o conteúdo e a operação ao reconhecer Base64 ou hexadecimal. URLs abrem em Web e sessão, com a opção Resposta e cabeçalhos selecionada.
+- O assistente de CTF analisa evidências locais e mostra as pistas e os passos para reproduzir a análise nas ferramentas do painel.
+
 # v1.7.31
 
 - O John indica caracteres inválidos, excedentes ou faltando em hashes colados de formatos com tamanho conhecido. Para entradas hexadecimais ambíguas, indica possíveis excedentes.

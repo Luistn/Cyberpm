@@ -19,5 +19,5 @@ def configure_ctf_styles(parent):
         style.map(name, background=colors, lightcolor=colors, darkcolor=colors,
                   foreground=[('disabled', '#a9bace'), ('!disabled', foreground)],
                   bordercolor=[('focus', '#ffffff'), ('!focus', background)])
-    style.configure('CtfAssistant.TButton', font=('TkDefaultFont', 12, 'bold'),
-                    padding=(5, 3), width=3)
+    style.configure('CtfAssistant.TButton', font=('TkDefaultFont', 9, 'bold'),
+                    padding=(4, 2), width=3)

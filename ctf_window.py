@@ -12,7 +12,11 @@ from terminal_view import configure_terminal, insert_terminal
 import webbrowser
 import zipfile
 
-from ctf_tools import (ENCODING_OPERATIONS, FLAG_PATTERN, analyze_ctf_text, capture_command, ctf_lab_address_url, file_report,
+import ctf_autosolve
+from deepseek_assistant import DeepSeekAssistant
+from system_clipboard import write_text
+
+from ctf_tools import (FLAG_PATTERN, encoding_operation, analyze_ctf_text, capture_command, ctf_lab_address_url, file_report,
                        local_evidence_guide, local_file,
                        log_report, object_access_review, read_http_evidence, target_url, transform, web_command,
                        generate_wordlist, save_wordlist, nmap_command, http_file_report,
@@ -44,6 +48,9 @@ class CtfWindow(tk.Toplevel):
         self.analysis_trace = ''
         self.buttons = []
         self.status = tk.StringVar(value='Os resultados da análise aparecem aqui.')
+        self.solver_result = None
+        self.solver_source = None
+        self.solver_route = None
         panes = ttk.Panedwindow(self, orient='horizontal')
         panes.pack(fill='both', expand=True, padx=10, pady=10)
         left = ttk.Frame(panes, padding=(0, 0, 8, 0))
@@ -146,10 +153,21 @@ class CtfWindow(tk.Toplevel):
         self.stop_button.pack(side='left', padx=(0, 6))
         ttk.Button(result_actions, text='Evidência importada', style='CtfInfo.TButton',
                    command=self.show_import_guide).pack(side='left')
-        assistant = ttk.Button(result_actions, text='✦', style='CtfAssistant.TButton',
-                               command=self.open_ctf_assistant)
-        assistant.pack(side='left', padx=6)
-        HoverTip(assistant, 'Consultar o assistente')
+        resolver = ttk.Button(result_actions, text='✦', style='CtfAssistant.TButton', width=3,
+                              command=self.resolve_with_ai)
+        resolver.pack(side='left', padx=(6, 0))
+        self.buttons.append(resolver)
+        HoverTip(resolver, 'Resolver com IA e explicar os passos para repetir na ferramenta.')
+        self.flag_card = ttk.LabelFrame(terminal, text='Candidata a flag', padding=8)
+        self.flag_value = tk.StringVar()
+        self.flag_source = tk.StringVar()
+        flag_row = ttk.Frame(self.flag_card)
+        flag_row.pack(fill='x')
+        ttk.Entry(flag_row, textvariable=self.flag_value, state='readonly',
+                  font=('TkFixedFont', 15, 'bold')).pack(side='left', fill='x', expand=True)
+        ttk.Button(flag_row, text='Copiar', command=self.copy_flag).pack(side='left', padx=6)
+        ttk.Button(flag_row, text='Abrir no site', command=self.open_flag_site).pack(side='left')
+        ttk.Label(self.flag_card, textvariable=self.flag_source, wraplength=470).pack(anchor='w', pady=(6, 0))
         ttk.Label(terminal, textvariable=self.status, wraplength=470).pack(anchor='w',pady=(0,6))
         self.output = ScrolledText(terminal, wrap='word', state='disabled', height=12, width=48)
         configure_terminal(self.output)
@@ -173,8 +191,10 @@ class CtfWindow(tk.Toplevel):
         send_clues.pack(side='left', padx=(6, 0), pady=(5, 0))
         HoverTip(send_clues, 'Enviar pistas ao assistente')
         ttk.Button(self.clues_panel, text='Ocultar', command=self.clues_panel.pack_forget).pack(side='left', padx=6, pady=(5, 0))
-        self.bind('<Control-d>', self.show_ctf_clues)
-        self.bind('<Control-D>', self.show_ctf_clues)
+        for sequence in ('<Control-d>', '<Control-D>'):
+            self.bind(sequence, self.open_ai_terminal)
+        for sequence in ('<Control-l>', '<Control-L>'):
+            self.bind(sequence, self.open_ai_credentials)
         self.poll_id = self.after(100, self.poll)
         self.protocol('WM_DELETE_WINDOW', self.close)
         self.bind('<Destroy>', self.on_destroy, add='+')
@@ -182,22 +202,37 @@ class CtfWindow(tk.Toplevel):
     def choose_ctf_to_solve(self, *, folder=False):
         if self.busy:
             return
-        from ctf_import_window import request_zip_password
-
         path = (filedialog.askdirectory(parent=self, title='Escolha a pasta do CTF', mustexist=True)
                 if folder else filedialog.askopenfilename(parent=self, title='Escolha o arquivo do CTF'))
-        if path:
-            try:
-                proceed, password = request_zip_password(self, path)
-            except (OSError, zipfile.BadZipFile) as exc:
-                self.status.set(f'Não foi possível ler o ZIP: {exc}')
-                return
-            if not proceed:
-                self.status.set('Análise cancelada.')
-                return
-            self.select_tab('Arquivos')
-            self.file.set(path)
-            self.local(lambda: solve_local_ctf(path, self.stop_event, zip_password=password), cancellable=True)
+        if not path:
+            return
+        if folder or Path(path).suffix.lower() == '.zip' or zipfile.is_zipfile(path):
+            importer = self.open_importer()
+            importer.source.set(path)
+            importer.start()
+        else:
+            self.open_local_evidence(None, path)
+
+    def open_ai_terminal(self, _event=None, *, credentials=False):
+        from ctf_import_window import EVIDENCE_AI_PROMPT
+
+        window = getattr(self, 'ai_terminal', None)
+        if window is None or not window.winfo_exists():
+            window = self.ai_terminal = DeepSeekAssistant(
+                self, self.ai_terminal_context, system_prompt=EVIDENCE_AI_PROMPT)
+        if credentials:
+            window.focus_api_key()
+        else:
+            window.focus_prompt()
+        return 'break' if _event is not None else window
+
+    def open_ai_credentials(self, event=None):
+        return self.open_ai_terminal(event, credentials=True)
+
+    def ai_terminal_context(self):
+        selection = self.output.tag_ranges('sel')
+        output = self.output.get(*selection) if selection else self.output.get('1.0', 'end-1c')[-18000:]
+        return ctf_autosolve.redact(f'Aba: {self.current_tab}\n{output}')
 
     def show_ctf_clues(self, _event=None):
         self.clues_panel.pack(fill='x', pady=(0, 6), before=self.output)
@@ -246,11 +281,6 @@ class CtfWindow(tk.Toplevel):
                     self.events.put(('evidence-result', report))
                     if self.stop_event.is_set():
                         return
-                    if FLAG_PATTERN.search(report):
-                        self.events.put(('log', '\nA análise local encontrou um texto com formato de flag. '
-                                         'O assistente não foi consultado. Confira no relatório se o valor '
-                                         'é uma flag de teste ou do desafio.\n'))
-                        return
                 if not config.get('api_key'):
                     self.events.put(('log', '\nConfigure uma chave para usar o assistente do CyberPM.\n'))
                     code = 1
@@ -276,7 +306,8 @@ class CtfWindow(tk.Toplevel):
             window.lift()
             return window
         self.import_window = ImportCtfWindow(self, self.open_imported_file, self.use_imported_url,
-                                            open_evidence=self.open_local_evidence)
+                                            open_evidence=self.open_local_evidence,
+                                            route_import=self.route_import)
         return self.import_window
 
     def open_imported_file(self, tool, path):
@@ -301,93 +332,82 @@ class CtfWindow(tk.Toplevel):
                 window.hashes.set(path)
             window.lift()
             return
-        title = tool if tool in ('Capturas','Logs') else 'Arquivos'
-        self.select_tab(title)
-        variable = {'Capturas':self.capture,'Logs':self.log,'Arquivos':self.file}[title]
-        variable.set(path)
-        self.explain('Arquivo importado e encaminhado para '+title+':\n'+path+
-                     '\n\nA análise inicial será executada automaticamente. A saída aparece abaixo; '
-                     'respostas e flags ficam destacadas. Use “Como usar no CTF” para o passo a passo.')
-        if title == 'Arquivos':
-            name = Path(path).name.lower()
-            try:
-                is_elf = Path(path).read_bytes()[:4] == b'\x7fELF'
-            except OSError:
-                is_elf = False
-            if name == 'main.py':
-                self.after(150, self.solve_dynamic_challenge)
-            elif is_elf:
-                self.after(150, self.inspect_file)
-                self.after(300, lambda selected=path: self.open_gdb_terminal(selected))
-            else:
-                self.after(150, self.inspect_file)
-        self.lift()
+        self.open_local_evidence(tool if tool in ('Capturas', 'Logs') else 'Arquivos', path)
 
-    def open_local_evidence(self, tool, path):
-        suggested, args, steps = local_evidence_guide(path)
-        if tool == 'Codificação':
-            try:
-                with Path(path).open(encoding='utf-8') as handle:
-                    text = handle.read(2_000_001)
-                if len(text) > 2_000_000:
-                    raise ValueError('A aba Codificação recebe até 2 MB de texto.')
-            except (OSError, ValueError) as exc:
-                messagebox.showerror('Codificação', str(exc), parent=self)
-                return
-            self.operation.set(ENCODING_OPERATIONS.get(Path(path).suffix.lower(), 'Base64 → texto'))
-            self.input_text.delete('1.0', 'end')
-            self.input_text.insert('1.0', text)
-        elif tool == 'Capturas':
-            self.capture.set(path)
-            self.capture_mode.set('Resumo filtrado')
-            self.display_filter.set('')
-        elif tool == 'Logs':
-            self.log.set(path)
-            self.query.set('')
-        else:
-            self.file.set(path)
-        self.select_tab(tool)
+    def route_import(self, info, preferred):
+        source = info.get('analysis_source') or preferred
+        if self.busy:
+            self.status.set('Aguarde a análise em andamento para abrir a importação.')
+            return
+        self.url.set(info.get('url', ''))
+        self.open_local_evidence(None, preferred, source=source, info=info)
+
+    def open_local_evidence(self, tool, path, *, source=None, info=None):
+        if self.busy:
+            self.status.set('Aguarde a análise em andamento antes de abrir outra evidência.')
+            return
+        from ctf_import_window import import_workflow
+
         importer = getattr(self, 'import_window', None)
-        info = importer.info if importer is not None and importer.winfo_exists() else None
+        if info is None and importer is not None and importer.winfo_exists():
+            current = importer.info
+            if current and Path(path) in current['files']:
+                info = current
+        cached = info.get('guides', {}).get(Path(path)) if info else None
+        suggested, args, steps = cached or local_evidence_guide(path)
+        tool = tool or suggested
+        self.clear_solver_result()
+        self.route_evidence(tool, path)
+        self.solver_source = str(source or path)
         guide = f'{Path(path).name} · {suggested}\n\n{steps}\n\nTerminal do Kali\n{shell_command(args)}'
+        if info:
+            if info.get('opened_protected_entries'):
+                guide = 'Entradas protegidas abertas com a senha informada.\n\n' + guide
+            if len(info['files']) > 1 or info['url']:
+                guide += ('\n\nRoteiro completo da importação\n'
+                          'Clique duas vezes em um arquivo na janela de importação para abrir sua aba.\n\n'
+                          + import_workflow(info))
         self.import_guides[tool] = guide, info
-        if not self.busy:
-            self.explain(guide)
-            if tool == 'Arquivos':
-                prefix = ('Importação: abri as entradas protegidas do ZIP com a senha informada.\n\n'
-                          if info and info.get('opened_protected_entries') else '')
-                self.local(lambda: prefix + solve_local_ctf(path, self.stop_event), cancellable=True)
+        self.explain(guide)
+        self.status.set(f'Evidência pronta em {tool}. Use os controles da aba ou clique em ✦ para resolver com IA.')
         self.lift()
+        if tool == 'Arquivos' and shutil.which('gdb'):
+            try:
+                kind = ctf_autosolve.classify(path)
+            except OSError:
+                return
+            if kind == 'elf':
+                self.open_gdb_terminal(path)
 
     def show_import_guide(self):
         entry = self.import_guides.get(self.current_tab)
         if entry is None:
             self.status.set('Abra uma evidência importada nesta aba para ver o roteiro.')
             return
-        guide, info = entry
-        if info is not None:
-            answer = info.get('deepseek_answer')
-            if answer:
-                guide += '\n\nAssistente · análise da importação\n\n' + answer
-            elif info.get('deepseek_pending'):
-                guide += '\n\nO assistente está analisando a importação.'
-            elif info.get('deepseek_error'):
-                guide += '\n\nFalha na análise do assistente: ' + info['deepseek_error']
+        guide, _ = entry
         show_document(self, 'Evidência importada · ' + self.current_tab,
                       'Roteiro da evidência selecionada', guide)
 
     def use_imported_url(self, url):
+        url = target_url(url)
+        if self.busy:
+            self.status.set('Aguarde a análise em andamento antes de abrir outra evidência.')
+            return
+        self.clear_solver_result()
+        self.solver_source = None
+        self.solver_route = None
         self.select_tab('Web e sessão')
-        self.url.set(target_url(url))
+        self.url.set(url)
         self.cookie.set('')
         self.parameter_value.set('')
         self.web_mode.set('Resposta e cabeçalhos')
-        guide = (f'{url}\n\nAbra a página no navegador e leia o enunciado. '
+        guide = (f'{url}\n\nEm Operação, selecione Resposta e cabeçalhos e clique em Executar. Confira o status, os cabeçalhos e o corpo. Use Abrir no navegador para ler a página. '
                  'Para análise pelo assistente, salve o enunciado ou a resposta HTTP e importe o arquivo. '
                  'Para uma resposta HTTP salva, veja o status, os cabeçalhos e o corpo em Arquivos.\n\n'
                  'Terminal do Kali\n' + shell_command(['xdg-open', url]))
         self.import_guides['Web e sessão'] = guide, None
         self.explain(guide)
+        self.status.set('URL pronta em Web e sessão.')
         self.lift()
 
     def select_tab(self, title):
@@ -833,7 +853,9 @@ class CtfWindow(tk.Toplevel):
     def open_gdb_terminal(self, path=None):
         try:
             binary = local_file(path or self.file.get())
-            if Path(binary).read_bytes()[:4] != b'\x7fELF':
+            with Path(binary).open('rb') as handle:
+                signature = handle.read(4)
+            if signature != b'\x7fELF':
                 raise ValueError('Selecione um executável ELF, como br0k3n.')
         except (OSError, ValueError) as exc:
             messagebox.showerror('Terminal GDB', str(exc), parent=self)
@@ -887,7 +909,7 @@ class CtfWindow(tk.Toplevel):
         lab_actions = ttk.Frame(lab)
         lab_actions.pack(fill='x')
         self.action(lab_actions, 'Abrir instância', self.open_ctf_lab_address, 'CtfInfo.TButton')
-        self.action(lab_actions, 'Colar pistas (Ctrl+D)', self.show_ctf_clues, 'CtfNav.TButton')
+        self.action(lab_actions, 'Colar pistas', self.show_ctf_clues, 'CtfNav.TButton')
         self.url = self.field(frame, 'URL do site', 'http://127.0.0.1:8765/')
         access = ttk.Frame(frame)
         access.pack(fill='x', pady=(0, 8))
@@ -916,7 +938,7 @@ class CtfWindow(tk.Toplevel):
             self.status.set(str(exc))
             return
         webbrowser.open(url)
-        self.status.set('Instância aberta no navegador. Use Ctrl+D para colar as pistas que observar.')
+        self.status.set('Instância aberta no navegador. Use Ctrl+D para abrir o terminal da IA.')
 
     def web_address(self):
         value = self.url.get().strip()
@@ -1136,6 +1158,143 @@ class CtfWindow(tk.Toplevel):
         self.stop_button.configure(state='normal')
         self.status.set('Executando…')
 
+    def clear_solver_result(self):
+        self.solver_result = None
+        self.flag_value.set('')
+        self.flag_card.pack_forget()
+        self.analysis_trace = ''
+        self.trace_button.configure(state='disabled')
+
+    def show_solve_result(self, result):
+        self.solver_result = result
+        self.analysis_trace = ctf_autosolve.format_report(result)
+        self.trace_button.configure(state='normal')
+        if result.get('url'):
+            self.url.set(result['url'])
+        if result['flags']:
+            self.show_flag(result['flags'][0])
+
+    def route_evidence(self, title, path):
+        if title == 'Capturas':
+            self.capture.set(path)
+            self.capture_mode.set('Resumo filtrado')
+            self.display_filter.set('')
+        elif title == 'Logs':
+            self.log.set(path)
+            self.query.set('')
+        elif title == 'Codificação':
+            try:
+                with Path(path).open(encoding='utf-8') as handle:
+                    text = handle.read(2_000_001)
+            except (OSError, UnicodeError):
+                text = ''
+            self.operation.set(encoding_operation(path) or 'Base64 → texto')
+            self.input_text.delete('1.0', 'end')
+            if len(text) <= 2_000_000:
+                self.input_text.insert('1.0', text)
+        else:
+            self.file.set(path)
+        self.select_tab(title)
+        self.solver_route = (title, path)
+
+    def show_flag(self, item):
+        self.flag_value.set(item['flag'])
+        self.flag_source.set(f'{item["origin"]} · {item["score"]} pontos · confirme no desafio')
+        if not self.flag_card.winfo_manager():
+            self.flag_card.pack(fill='x', pady=(0, 8), before=self.output)
+
+    def copy_flag(self):
+        if self.flag_value.get():
+            try:
+                write_text(self, self.flag_value.get())
+                self.status.set('Flag copiada para a área de transferência.')
+            except (OSError, tk.TclError) as exc:
+                self.status.set(f'Falha ao copiar: {exc}')
+
+    def open_flag_site(self):
+        try:
+            address = self.lab_address.get().strip()
+            url = ctf_lab_address_url(address) if address and not self.url.get().strip() else self.web_address()
+            webbrowser.open(url)
+        except ValueError as exc:
+            self.status.set(str(exc))
+
+    def resolve_with_ai(self):
+        if self.busy:
+            return
+        from ctf_import_window import load_config, request_zip_password
+
+        fields = {'Arquivos': self.file, 'Capturas': self.capture, 'Logs': self.log}
+        field = fields.get(self.current_tab)
+        path = field.get().strip() if field is not None else ''
+        hint = {'Capturas': 'capture', 'Logs': 'log'}.get(self.current_tab)
+        if self.solver_source and ((self.current_tab, path) == self.solver_route or field is None):
+            path = self.solver_source
+        result = self.solver_result
+        if result and Path(result['source']) != Path(path).expanduser().resolve():
+            result = None
+        if not path:
+            self.status.set('Abra ou importe a evidência antes de resolver com IA.')
+            return
+        config = load_config()
+        if not config.get('api_key'):
+            self.status.set('Pressione Ctrl+L para configurar a chave API.')
+            return
+        try:
+            proceed, password = (True, None) if result else request_zip_password(self, path)
+        except (OSError, zipfile.BadZipFile) as exc:
+            self.status.set(f'Não foi possível ler o ZIP: {exc}')
+            return
+        if proceed:
+            self.start_ai(config, path, password, result=result, hint=hint)
+
+    def start_ai(self, config, path, password=None, *, result=None, hint=None):
+        if result is None:
+            self.clear_solver_result()
+        self.begin(keep_output=True)
+        self.status.set('Preparando a evidência para a IA…')
+
+        def worker():
+            try:
+                evidence = result if result is not None else ctf_autosolve.run_pipeline(
+                    path, self.stop_event, password, hint=hint)
+                ctf_autosolve.check_stop(self.stop_event)
+                self.events.put(('status', 'Consultando o provedor de IA…'))
+                answer = ctf_autosolve.ai_solve(path, config, evidence)
+            except (OSError, ValueError, RuntimeError, zipfile.BadZipFile, KeyError, IndexError, TypeError) as exc:
+                detail = f'HTTP {exc.code}' if hasattr(exc, 'code') else str(exc)
+                self.events.put(('log', f'Falha na consulta de IA: {detail}\n'))
+                self.events.put(('done', 1))
+            else:
+                local = evidence if result is None else None
+                self.events.put(('solver-complete', (local, answer)))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def show_ai_answer(self, answer):
+        if self.stop_event.is_set():
+            return
+        lines = ['Assistente · resolução']
+        if answer['encontrada']:
+            lines.append(f'FLAG  {answer["flag"]} · confiança {answer["confidence"]}')
+            self.show_flag({'flag': answer['flag'], 'origin': f'IA · confiança {answer["confidence"]}',
+                            'score': ctf_autosolve.score_flag(answer['flag'])})
+            self.status.set('O assistente identificou uma candidata sustentada pela evidência.')
+        else:
+            lines.append('O assistente não identificou uma candidata sustentada pela evidência.')
+            self.status.set(lines[-1])
+        if answer['reasoning']:
+            lines.extend(['', 'Como a flag foi investigada', answer['reasoning']])
+        if answer['steps']:
+            lines.extend(['', 'Como repetir na ferramenta'])
+            lines.extend(f'{index}. {step}' for index, step in enumerate(answer['steps'], 1))
+        if answer['next']:
+            lines.extend(['', 'Próximo passo', answer['next']])
+        self.output.configure(state='normal')
+        self.insert_terminal_text('\n\n' + '\n'.join(lines))
+        self.output.configure(state='disabled')
+        self.output.see('end')
+
     def poll(self):
         self.after_cancel(self.poll_id)
         for _ in range(200):
@@ -1151,12 +1310,18 @@ class CtfWindow(tk.Toplevel):
                     self.output.delete('1.0', '2001.0')
                 self.output.see('end')
                 self.output.configure(state='disabled')
+            elif kind == 'status':
+                if not self.stop_event.is_set():
+                    self.status.set(value)
             elif kind == 'evidence-result':
                 self.show_evidence_result(value)
             elif kind == 'ctf-flags':
                 if not self.stop_event.is_set():
                     self.show_ctf_flags(value)
-            elif kind == 'done':
+            elif kind in ('done', 'solver-complete'):
+                local, answer = value if kind == 'solver-complete' else (None, None)
+                if kind == 'solver-complete':
+                    value = 0
                 self.busy = False
                 for button in self.buttons:
                     button.configure(state='normal')
@@ -1169,6 +1334,10 @@ class CtfWindow(tk.Toplevel):
                 self.pending_extract = self.retry_after_install = self.open_gdb_after_install = None
                 if value != 0 or self.stop_event.is_set():
                     continue
+                if local is not None:
+                    self.show_solve_result(local)
+                if answer is not None:
+                    self.show_ai_answer(answer)
                 if extracted and Path(extracted).is_file():
                     self.file.set(extracted)
                     self.after(100, self.inspect_file)
@@ -1197,6 +1366,7 @@ class CtfWindow(tk.Toplevel):
                 terminal.close()
 
     def close(self):
+        self.solver_result = None
         self.stop_event.set()
         self.after_cancel(self.poll_id)
         self.examples.close()

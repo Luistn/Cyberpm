@@ -69,7 +69,8 @@ class GdbTerminal(tk.Toplevel):
         entry.focus_set()
 
     def start_gdb(self):
-        argv = ['gdb', '--quiet', '--nx', str(self.binary)]
+        argv = ['gdb', '--quiet', '--nx', '-iex', 'set auto-load off',
+                '-iex', 'set debuginfod enabled off', str(self.binary)]
         try:
             if os.name == 'posix':
                 import pty

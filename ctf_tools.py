@@ -25,23 +25,61 @@ ENCODING_OPERATIONS = {'.b64': 'Base64 → texto', '.base64': 'Base64 → texto'
                        '.hex': 'Hexadecimal → texto'}
 
 
+def encoding_operation(path):
+    path = Path(path)
+    suffix = path.suffix.lower()
+    if suffix in ENCODING_OPERATIONS:
+        return ENCODING_OPERATIONS[suffix]
+    if suffix not in ('', '.txt', '.dat'):
+        return None
+    try:
+        with path.open('rb') as handle:
+            sample = handle.read(12001)
+        if len(sample) > 12000:
+            return None
+        value = ''.join(sample.decode('ascii').split())
+    except (OSError, UnicodeError):
+        return None
+    if len(value) < 8:
+        return None
+    operations = ['Base64 → texto']
+    if re.fullmatch(r'(?:[0-9a-fA-F]{2})+', value):
+        operations.insert(0, 'Hexadecimal → texto')
+    for operation in operations:
+        try:
+            decoded = transform(value, operation)
+        except (ValueError, binascii.Error):
+            continue
+        if not decoded.startswith('Saída binária em hexadecimal') and decoded.strip().isprintable():
+            return operation
+    return None
+
+
 def local_evidence_guide(path):
     path = Path(path)
     suffix = path.suffix.lower()
-    if suffix in CAPTURE_SUFFIXES:
+    try:
+        with path.open('rb') as handle:
+            header = handle.read(12)
+    except OSError:
+        header = b''
+    if suffix in CAPTURE_SUFFIXES or header[:4].hex() in {
+        'a1b2c3d4', 'd4c3b2a1', 'a1b23c4d', '4d3cb2a1', '0a0d0d0a',
+    }:
         return ('Capturas', ['tshark', '-n', '-r', str(path), '-c', '1000'],
-                'Clique em Ler com TShark para ver os pacotes na saída ou abra a captura no Wireshark.')
+                'Em Modo, escolha Resumo filtrado, deixe Filtro vazio e clique em Ler com TShark. Para examinar os pacotes individualmente, use Abrir no Wireshark.')
     if suffix == '.log':
         return ('Logs', ['sed', '-n', '1,100p', '--', str(path)],
                 'Clique em Filtrar e agrupar e confira as linhas na saída.')
-    if suffix in ENCODING_OPERATIONS:
-        args = (['xxd', '-r', '-p', str(path)] if suffix == '.hex'
+    operation = encoding_operation(path)
+    if operation:
+        args = (['xxd', '-r', '-p', str(path)] if operation == 'Hexadecimal → texto'
                 else ['base64', '--decode', '--', str(path)])
-        return 'Codificação', args, 'Clique em Converter e confira o texto decodificado na saída.'
+        return 'Codificação', args, f'Selecione {operation}, clique em Converter e confira o texto na saída.'
     if suffix in {'.jpg', '.jpeg', '.png', '.gif', '.webp', '.pdf'}:
         return ('Arquivos', ['exiftool', '-G1', '-a', '-s', str(path)],
-                'Clique em Metadados ExifTool e confira comentários e campos do documento.')
-    if suffix == '.http':
+                '1. Clique em Assinatura, hash e strings para identificar o formato e ler o texto imprimível.\n2. Clique em Metadados ExifTool e confira comentários e campos do documento.')
+    if suffix == '.http' or header.startswith(b'HTTP/'):
         return ('Arquivos', ['sed', '-n', '1,100p', '--', str(path)],
                 'Clique em Ler resposta HTTP salva e confira o status, os cabeçalhos e o corpo.')
     return ('Arquivos', ['file', '--', str(path)],

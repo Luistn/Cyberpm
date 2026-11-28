@@ -19,7 +19,7 @@ PROVIDERS = {
                      'model': 'deepseek-flash',
                      'description': 'DeepSeek V4.1 Flash · ID: deepseek-flash'},
     'OpenRouter': {'endpoint': 'https://openrouter.ai/api/v1/chat/completions',
-                   'model': 'deepseek/deepseek-v4.1-flash-1017',
+                   'model': os.environ.get('CYBERPM_AI_MODEL') or 'deepseek/deepseek-v4.1-flash-1017',
                    'description': 'DeepSeek V4.1 Flash via OpenRouter'},
 }
 SYSTEM_PROMPT = (
@@ -54,13 +54,15 @@ def save_config(api_key, provider, model):
             temporary.unlink(missing_ok=True)
 
 
-def chat_completion(api_key, provider, model, messages, timeout=90):
+def chat_completion(api_key, provider, model, messages, timeout=90, *, temperature=None, max_tokens=1800):
     """Call the selected OpenAI-compatible provider without logging its credential."""
     if provider not in PROVIDERS:
         raise ValueError('Provedor de IA desconhecido.')
-    body = json.dumps({'model': model or PROVIDERS[provider]['model'],
-                       'messages': messages, 'stream': False,
-                       'max_tokens': 1800}).encode('utf-8')
+    payload = {'model': model or PROVIDERS[provider]['model'], 'messages': messages,
+               'stream': False, 'max_tokens': max_tokens}
+    if temperature is not None:
+        payload['temperature'] = temperature
+    body = json.dumps(payload).encode('utf-8')
     headers = {'Authorization': 'Bearer ' + api_key,
                'Content-Type': 'application/json'}
     if provider == 'OpenRouter':
@@ -95,7 +97,7 @@ class DeepSeekAssistant(tk.Toplevel):
             model = PROVIDERS[provider]['model']
         self.model = tk.StringVar(value=model)
         self.api_description = tk.StringVar()
-        self.status = tk.StringVar(value='Ctrl+Enter envia · Ctrl+D abre esta janela')
+        self.status = tk.StringVar(value='Ctrl+Enter envia · Ctrl+L foca a chave API')
 
         frame = ttk.Frame(self, padding=12)
         frame.pack(fill='both', expand=True)
@@ -106,7 +108,8 @@ class DeepSeekAssistant(tk.Toplevel):
         credentials = ttk.Frame(frame)
         credentials.pack(fill='x', pady=(0, 8))
         ttk.Label(credentials, text='Chave API (mascarada)').pack(side='left')
-        ttk.Entry(credentials, textvariable=self.api_key, show='•').pack(side='left', fill='x', expand=True, padx=8)
+        self.key_entry = ttk.Entry(credentials, textvariable=self.api_key, show='•')
+        self.key_entry.pack(side='left', fill='x', expand=True, padx=8)
         ttk.Button(credentials, text='Salvar chave', command=self.persist_key).pack(side='left')
         ttk.Button(credentials, text='Limpar chave', command=self.clear_key).pack(side='left', padx=(6, 0))
 
@@ -137,8 +140,24 @@ class DeepSeekAssistant(tk.Toplevel):
         ttk.Button(controls, text='Enviar (Ctrl+Enter)', command=self.send).pack(side='left')
         ttk.Button(controls, text='Nova conversa', command=self.clear_chat).pack(side='left', padx=7)
         ttk.Label(controls, textvariable=self.status).pack(side='left', padx=10)
-        self.after(100, self.poll)
+        self.poll_id = self.after(100, self.poll)
+        self.bind('<Destroy>', self.on_destroy, add='+')
+        for sequence in ('<Control-d>', '<Control-D>'):
+            self.bind(sequence, self.focus_prompt)
+        for sequence in ('<Control-l>', '<Control-L>'):
+            self.bind(sequence, self.focus_api_key)
         self.prompt.focus_set()
+
+    def focus_prompt(self, _event=None):
+        self.lift()
+        self.prompt.focus_set()
+        return 'break'
+
+    def focus_api_key(self, _event=None):
+        self.lift()
+        self.key_entry.focus_set()
+        self.key_entry.selection_range(0, 'end')
+        return 'break'
 
     def clear_placeholder(self, _event=None):
         if self.prompt.get('1.0', 'end-1c') == 'Pergunte sobre a evidência ou a ferramenta…':
@@ -249,8 +268,11 @@ class DeepSeekAssistant(tk.Toplevel):
                     self.status.set('Não foi possível concluir a solicitação.')
         except queue.Empty:
             pass
-        if self.winfo_exists():
-            self.after(100, self.poll)
+        self.poll_id = self.after(100, self.poll)
+
+    def on_destroy(self, event):
+        if event.widget is self:
+            self.after_cancel(self.poll_id)
 
     def clear_chat(self):
         self.history.clear()
