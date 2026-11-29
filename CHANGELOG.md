@@ -1,3 +1,12 @@
+# v1.7.35
+
+- Correção na limpeza do terminal.
+- Pausa e retomada dos logs.
+- Melhorias na cobertura HTTP.
+- Sincronização do resumo das fases.
+- Eliminação de logs duplicados.
+- Melhorias na interface gráfica.
+
 # v1.7.33
 
 - Ao abrir uma evidência de CTF, o CyberPM seleciona a ferramenta e mostra no terminal as etapas da leitura local, a saída e a origem da flag.
