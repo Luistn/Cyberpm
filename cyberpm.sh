@@ -1204,7 +1204,7 @@ phase_24(){
   else
     info "Métodos: servidor não declarou Allow/Access-Control-Allow-Methods nesta resposta; resultado inconclusivo"
   fi
-  info "Métodos: declaração não comprova execução nem vulnerabilidade; PUT/DELETE não foram executados. Evidência: $f/metodos.txt"
+  info "Métodos: esta fase executou apenas OPTIONS na URL base. POST, PUT, PATCH e DELETE ficaram sem teste nesta fase. Evidência: $f/metodos.txt"
   return 0
 }
 
