@@ -4,41 +4,83 @@ from pathlib import Path
 import queue
 import shutil
 import subprocess
+import tempfile
 import threading
 import tkinter as tk
 import zipfile
 from tkinter import filedialog, scrolledtext, ttk
 from terminal_view import configure_terminal, insert_terminal
 
-TOOLS = (
-    ('Semgrep', 'semgrep', 'Diretório de código', True),
-    ('Gitleaks', 'gitleaks', 'Diretório de arquivos', True),
-    ('Checkov', 'checkov', 'Diretório de infraestrutura', True),
-    ('OSV-Scanner', 'osv-scanner', 'Arquivo de dependências', False),
-    ('Syft', 'syft', 'Diretório para gerar SBOM', True),
-    ('Grype', 'grype', 'Arquivo SBOM', False),
+PROJECT_TOOLS = (
+    ('Semgrep', 'semgrep'),
+    ('Gitleaks', 'gitleaks'),
+    ('Checkov', 'checkov'),
+    ('OSV-Scanner', 'osv-scanner'),
+    ('Syft', 'syft'),
+    ('Grype', 'grype'),
 )
 
-TOOL_HELP = {
-    'semgrep': 'Revisa o código-fonte com um arquivo local de regras (.yml ou .yaml). A saída indica o arquivo, a linha e a regra de cada achado.',
-    'gitleaks': 'Procura senhas, tokens e chaves nos arquivos da pasta. Clique em Analisar e escolha a pasta do projeto. Confira o arquivo, a linha e o tipo de cada ocorrência. Os valores detectados são mascarados na saída.',
-    'checkov': 'Revisa configurações em Dockerfiles, Terraform e Kubernetes. Clique em Analisar e escolha a pasta que contém esses arquivos. Confira as regras que falharam e o arquivo correspondente.',
-    'osv-scanner': 'Compara versões de dependências com avisos conhecidos. Clique em Analisar e escolha um arquivo como package-lock.json, poetry.lock ou composer.lock. Confira o pacote, a versão e o identificador do aviso na saída.',
-    'syft': 'Cria um SBOM, uma lista dos componentes e versões encontrados. Clique em Gerar SBOM e escolha a pasta do projeto ou do deploy. Quando terminar, clique em Salvar SBOM… para guardar o JSON.',
-    'grype': 'Compara os componentes de um SBOM com avisos de vulnerabilidade. Clique em Analisar e selecione o JSON salvo pelo Syft. Confira o pacote, a versão e o aviso de cada correspondência.',
-}
+
+def choose_local_target(parent, kind):
+    if kind == 'APK':
+        return filedialog.askopenfilename(parent=parent, title='Selecionar APK',
+                                          filetypes=[('APK Android', '*.apk')])
+    return filedialog.askdirectory(parent=parent, title='Selecionar pasta de código', mustexist=True)
 
 
-def analysis_args(tool, path, rules=None):
+def analysis_args(tool, path, rules='auto'):
     return {
         'semgrep': ['scan', '--metrics=off', '--json', '--config', rules, path],
         'gitleaks': ['dir', '--redact=100', '--no-banner', '--no-color', '--verbose', path],
         'checkov': ['--directory', path, '--framework', 'terraform,kubernetes,dockerfile',
                     '--skip-download', '--output', 'json'],
-        'osv-scanner': ['scan', 'source', '--format', 'json', '--lockfile', ':' + path],
+        'osv-scanner': ['scan', 'source', '--format', 'json', '--recursive', path],
         'syft': ['scan', 'dir:' + path, '-o', 'cyclonedx-json'],
         'grype': ['sbom:' + path, '-o', 'json'],
     }[tool]
+
+
+def run_project(path, emit):
+    sbom = ''
+    incomplete = False
+    with tempfile.TemporaryDirectory(prefix='cyberpm-local-') as directory:
+        for label, tool in PROJECT_TOOLS:
+            emit('running', label)
+            executable = shutil.which(tool)
+            if not executable:
+                emit('warning', f'{label} indisponível no PATH.')
+                incomplete = True
+                continue
+            source = str(path)
+            try:
+                if tool == 'grype':
+                    if not sbom:
+                        emit('warning', 'Grype ignorado porque o Syft não gerou um SBOM.')
+                        incomplete = True
+                        continue
+                    sbom_path = Path(directory) / 'inventario.cdx.json'
+                    sbom_path.write_text(sbom, encoding='utf-8')
+                    source = str(sbom_path)
+                result = subprocess.run([executable, *analysis_args(tool, source)],
+                                        stdin=subprocess.DEVNULL, capture_output=True,
+                                        encoding='utf-8', errors='replace', timeout=300)
+            except subprocess.TimeoutExpired:
+                emit('warning', f'{label} excedeu o limite de 300 segundos.')
+                incomplete = True
+                continue
+            except OSError as error:
+                emit('warning', f'Falha no {label}. {error}')
+                incomplete = True
+                continue
+            output = '\n'.join(part for part in (result.stdout, result.stderr) if part.strip())
+            if output:
+                emit('output', output)
+            if result.returncode:
+                emit('warning', f'{label} encerrou com código {result.returncode}. Consulte a saída.')
+                incomplete = True
+            elif tool == 'syft':
+                sbom = result.stdout
+    return sbom, incomplete
 
 
 def apk_report(path):
@@ -75,142 +117,114 @@ def apk_report(path):
 class LocalAnalysisWindow(tk.Toplevel):
     def __init__(self, parent):
         super().__init__(parent)
-        self.title('CyberPM — Analisar app ou site local')
+        self.title('CyberPM — Análise local')
         self.geometry('920x640')
-        project_controls = ttk.Frame(self, padding=(12, 12, 12, 0))
-        project_controls.pack(fill='x')
-        self.project_dir = None
-        self.project_label = tk.StringVar(self, value='Nenhuma pasta selecionada')
-        self.project_button = ttk.Button(project_controls, text='Selecionar pasta do projeto…',
-                                         command=self.choose_project)
-        self.project_button.pack(side='left', padx=(0, 12))
-        ttk.Label(project_controls, textvariable=self.project_label, wraplength=580).pack(side='left', fill='x')
-        self.apk_button = ttk.Button(project_controls, text='Analisar APK…', command=self.start_apk)
-        self.apk_button.pack(side='right', padx=(12, 0))
         self.protocol('WM_DELETE_WINDOW', self.withdraw)
         self.run_results = queue.Queue()
+        self.busy = False
+        self.sbom = ''
+
         controls = ttk.Frame(self, padding=12)
         controls.pack(fill='x')
-        self.buttons = []
-        for row, (label, tool, source, directory) in enumerate(TOOLS):
-            ttk.Label(controls, text=label).grid(row=row, column=0, sticky='w', padx=(0, 12))
-            ttk.Label(controls, text=source).grid(row=row, column=1, sticky='w', padx=(0, 12))
-            installed = shutil.which(tool)
-            ttk.Label(controls, text='No PATH' if installed else 'Fora do PATH').grid(row=row, column=2, sticky='w')
-            button = ttk.Button(controls, text='Analisar' if tool != 'syft' else 'Gerar SBOM',
-                                command=lambda tool=tool, directory=directory: self.start(tool, directory))
-            button.grid(row=row, column=3, padx=10, pady=2)
-            button.state(['!disabled'] if installed else ['disabled'])
-            self.buttons.append((tool, button))
-            ttk.Button(controls, text='Como usar', command=lambda tool=tool: self.show_help(tool)).grid(
-                row=row, column=4, sticky='w', pady=2)
-        self.help_text = tk.StringVar(self)
-        ttk.Label(self, textvariable=self.help_text, padding=(12, 0, 12, 12), wraplength=640).pack(fill='x')
-        self.show_help('semgrep')
-        self.status = tk.StringVar(self)
+        controls.columnconfigure(1, weight=1)
+        self.kind = tk.StringVar(self, value='Pasta de código')
+        self.target = tk.StringVar(self)
+        self.mode = ttk.Combobox(controls, textvariable=self.kind, state='readonly', width=16,
+                                 values=('Pasta de código', 'APK'))
+        self.mode.grid(row=0, column=0, padx=(0, 8))
+        self.mode.bind('<<ComboboxSelected>>', lambda event: self.target.set(''))
+        self.entry = ttk.Entry(controls, textvariable=self.target)
+        self.entry.grid(row=0, column=1, sticky='ew')
+        self.entry.bind('<Return>', lambda event: self.start())
+        self.choose_button = ttk.Button(controls, text='Selecionar…', command=self.choose_target)
+        self.choose_button.grid(row=0, column=2, padx=8)
+        self.start_button = ttk.Button(controls, text='▶ Iniciar', command=self.start)
+        self.start_button.grid(row=0, column=3)
+        self.save_button = ttk.Button(controls, text='Salvar SBOM…', command=self.save_sbom, state='disabled')
+        self.save_button.grid(row=1, column=3, pady=(8, 0))
+
+        self.status = tk.StringVar(self, value='Selecione o APK ou a pasta de código.')
         ttk.Label(self, textvariable=self.status, padding=(12, 0, 12, 8)).pack(fill='x')
-        self.sbom = ''
-        self.save_button = ttk.Button(self, text='Salvar SBOM…', command=self.save_sbom, state='disabled')
-        self.save_button.pack(anchor='w', padx=12, pady=(0, 8))
         self.output = scrolledtext.ScrolledText(self, wrap='word', state='disabled')
         configure_terminal(self.output)
         self.output.pack(fill='both', expand=True, padx=12, pady=(0, 12))
 
-    def show_help(self, tool):
-        label = next(label for label, command, _, _ in TOOLS if command == tool)
-        availability = '' if shutil.which(tool) else '\nInstale a ferramenta no Kali para habilitar a análise.'
-        self.help_text.set(f'{label}\n{TOOL_HELP[tool]}{availability}')
-
-    def choose_project(self):
-        selected = filedialog.askdirectory(parent=self, title='Selecionar pasta do app ou site',
-                                           initialdir=self.project_dir, mustexist=True)
+    def choose_target(self):
+        selected = choose_local_target(self, self.kind.get())
         if selected:
-            self.project_dir = str(Path(selected).absolute())
-            self.project_label.set(self.project_dir)
-        return bool(selected)
+            self.target.set(selected)
 
-    def start(self, tool, directory):
-        executable = shutil.which(tool)
-        if not executable:
-            self.status.set(f'{tool} não foi encontrado no PATH.')
+    def start(self, target=None, kind=None):
+        if self.busy:
             return
-        if directory:
-            if (not self.project_dir or not Path(self.project_dir).is_dir()) and not self.choose_project():
-                return
-            path = self.project_dir
-        else:
-            selected = filedialog.askopenfilename(parent=self, initialdir=self.project_dir)
-            if not selected:
-                return
-            path = str(Path(selected).absolute())
-        rules = None
-        if tool == 'semgrep':
-            rules = filedialog.askopenfilename(parent=self, initialdir=path,
-                                               title='Selecionar arquivo local de regras do Semgrep',
-                                               filetypes=[('YAML', '*.yml *.yaml')])
-            if not rules:
-                return
-        command = [executable, *analysis_args(tool, path, rules)]
-        self.begin_analysis(f'{tool} em execução…', self.run_analysis, tool, command)
-
-    def start_apk(self):
-        selected = filedialog.askopenfilename(parent=self, title='Selecionar APK', initialdir=self.project_dir,
-                                               filetypes=[('APK Android', '*.apk')])
-        if selected:
-            self.begin_analysis('Inspecionando APK…', self.run_apk, Path(selected).absolute())
-
-    def begin_analysis(self, status, worker, *args):
-        self.project_button.state(['disabled'])
-        self.apk_button.state(['disabled'])
-        for _, button in self.buttons:
-            button.state(['disabled'])
-        self.status.set(status)
-        threading.Thread(target=worker, args=args, daemon=True).start()
-        self.after(150, self.poll_result)
-
-    def run_apk(self, path):
-        try:
-            output = apk_report(path)
-        except (OSError, ValueError, zipfile.BadZipFile) as error:
-            self.run_results.put((f'Falha ao ler o APK. {error}', '', ''))
-        else:
-            self.run_results.put(('Análise concluída.', output, ''))
-
-    def run_analysis(self, tool, command):
-        try:
-            result = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True,
-                                    encoding='utf-8', errors='replace', timeout=300)
-            output = '\n'.join(part for part in (result.stdout, result.stderr) if part.strip())
-            sbom = result.stdout if tool == 'syft' and result.returncode == 0 else ''
-            code = result.returncode
-            status = 'Análise concluída.' if code == 0 else f'Processo encerrado com código {code}. Consulte a saída.'
-            if tool in ('gitleaks', 'osv-scanner', 'checkov') and code == 1 and output:
-                status = 'A ferramenta sinalizou achados ou um erro. Consulte a saída.'
-            self.run_results.put((status, output, sbom))
-        except subprocess.TimeoutExpired:
-            self.run_results.put(('Tempo limite de 300 segundos atingido.', '', ''))
-        except OSError as error:
-            self.run_results.put((f'Falha ao iniciar a ferramenta. {error}', '', ''))
-
-    def poll_result(self):
-        try:
-            status, output, sbom = self.run_results.get_nowait()
-        except queue.Empty:
-            self.after(150, self.poll_result)
+        if target is not None:
+            self.target.set(target)
+            self.kind.set(kind)
+        selected = self.target.get().strip()
+        apk = self.kind.get() == 'APK'
+        path = Path(selected).expanduser().absolute()
+        valid = path.is_file() and path.suffix.lower() == '.apk' if apk else path.is_dir()
+        if not selected or not valid:
+            self.status.set('Selecione um arquivo APK válido.' if apk else 'Selecione uma pasta existente.')
             return
-        self.status.set(status)
-        self.sbom = sbom
-        self.save_button.state(['!disabled'] if sbom else ['disabled'])
+
+        self.busy = True
+        self.sbom = ''
+        for widget in (self.mode, self.entry, self.choose_button, self.start_button, self.save_button):
+            widget.state(['disabled'])
+        self.status.set('Iniciando análise…')
         self.output.configure(state='normal')
         self.output.delete('1.0', 'end')
-        insert_terminal(self.output, status+'\n', 'result' if status == 'Análise concluída.' else 'warning')
-        insert_terminal(self.output, output)
         self.output.configure(state='disabled')
-        self.project_button.state(['!disabled'])
-        self.apk_button.state(['!disabled'])
-        for tool, button in self.buttons:
-            if shutil.which(tool):
-                button.state(['!disabled'])
+        self.append_output(f'Alvo: {path}\n', 'result')
+        threading.Thread(target=self.run, args=(path, apk), daemon=True).start()
+        self.after(150, self.poll_result)
+
+    def run(self, path, apk):
+        def emit(event, value):
+            self.run_results.put((event, value))
+
+        try:
+            if apk:
+                emit('running', 'Inspeção do APK')
+                emit('output', apk_report(path))
+                sbom, status = '', 'Análise do APK concluída.'
+            else:
+                sbom, incomplete = run_project(path, emit)
+                status = 'Análise concluída. Consulte os avisos.' if incomplete else 'Análise concluída.'
+        except (OSError, ValueError, zipfile.BadZipFile) as error:
+            sbom, status = '', f'Falha na análise. {error}'
+            emit('warning', status)
+        emit('done', (sbom, status))
+
+    def append_output(self, text, tag=None):
+        self.output.configure(state='normal')
+        insert_terminal(self.output, text, tag)
+        self.output.configure(state='disabled')
+        self.output.see('end')
+
+    def poll_result(self):
+        while True:
+            try:
+                event, value = self.run_results.get_nowait()
+            except queue.Empty:
+                self.after(150, self.poll_result)
+                return
+            if event == 'done':
+                self.sbom, status = value
+                self.status.set(status)
+                self.append_output(f'\n{status}\n', 'result')
+                self.busy = False
+                for widget in (self.mode, self.entry, self.choose_button, self.start_button):
+                    widget.state(['!disabled'])
+                if self.sbom:
+                    self.save_button.state(['!disabled'])
+                return
+            if event == 'running':
+                self.status.set(f'Executando {value}…')
+                self.append_output(f'\n{value}\n', 'result')
+            else:
+                self.append_output(value.rstrip() + '\n', 'warning' if event == 'warning' else None)
 
     def save_sbom(self):
         path = filedialog.asksaveasfilename(parent=self, initialfile='inventario.cdx.json', defaultextension='.json')

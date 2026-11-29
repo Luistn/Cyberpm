@@ -415,7 +415,6 @@ class Cyberpm:
             self.tool_windows[title]=window
         links=[('CTF',self.open_ctf),
                ('Bug Bounty',self.open_bug_bounty),
-               ('Analisar app ou site local',self.open_local_analysis),
                ('Guia de ferramentas',self.open_bounty_guide),
                (None,None),
                ('Gerador de listas',self.open_study_lists),
@@ -446,7 +445,7 @@ class Cyberpm:
         left=tk.Frame(pw,bg=BG); right=tk.Frame(pw,bg=BG); pw.add(left,weight=3); pw.add(right,weight=4)
 
         L=self.scrollcol(left)
-        self.sec_alvo(L); self.sec_acoes(L)
+        self.sec_alvo(L); self.sec_local_target(L); self.sec_acoes(L)
         self.sec_right(right)
         self.welcome=WelcomeScreen(self.root,self.show_main)
         self.welcome.pack(fill='both',expand=True)
@@ -480,6 +479,34 @@ class Cyberpm:
         tk.Label(r,text='Modo',bg=PANEL,fg=MUTED,font=(self.F,9)).pack(side='left',padx=(0,8))
         ttk.Combobox(r,textvariable=self.scan_mode,state='readonly',width=12,values=('Rápido','Completo','Profundo')).pack(side='left')
         ttk.Checkbutton(c,text='Instalar ferramentas automaticamente',variable=self.install_tools).grid(row=6,column=0,columnspan=3,sticky='w',pady=(8,0))
+
+    def sec_local_target(self, parent):
+        card = self.card(parent, 'ANÁLISE LOCAL', ACCENT)
+        card.columnconfigure(0, weight=1)
+        self.local_kind = tk.StringVar(self.root, value='Pasta de código')
+        self.local_target = tk.StringVar(self.root)
+        mode = ttk.Combobox(card, textvariable=self.local_kind, state='readonly',
+                            values=('Pasta de código', 'APK'))
+        mode.grid(row=0, column=0, sticky='w')
+        mode.bind('<<ComboboxSelected>>', lambda event: self.local_target.set(''))
+        entry = ttk.Entry(card, textvariable=self.local_target)
+        entry.grid(row=1, column=0, sticky='ew', pady=(6, 0))
+        entry.bind('<Return>', lambda event: self.start_local_target())
+        ttk.Button(card, text='Selecionar…', command=self.choose_local_target).grid(
+            row=1, column=1, padx=(6, 0), pady=(6, 0))
+        ttk.Button(card, text='▶ Iniciar', command=self.start_local_target).grid(
+            row=2, column=0, columnspan=2, sticky='ew', pady=(6, 0))
+
+    def choose_local_target(self):
+        from local_analysis import choose_local_target
+
+        selected = choose_local_target(self.root, self.local_kind.get())
+        if selected:
+            self.local_target.set(selected)
+
+    def start_local_target(self):
+        window = self.open_local_analysis()
+        window.start(self.local_target.get(), self.local_kind.get())
 
     def sec_acoes(self,L):
         c=self.card(L,'AÇÕES',GREEN)
@@ -1529,6 +1556,7 @@ class Cyberpm:
         if title not in self.tool_windows:
             self.tool_windows[title]=LocalAnalysisWindow(self.root)
         self.open_tool_window(title)
+        return self.tool_windows[title]
 
     def open_local_tool_results(self):
         from tool_guide.catalog import LEVELS, level_tools, resolve_tool_command
