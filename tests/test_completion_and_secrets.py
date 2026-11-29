@@ -27,7 +27,8 @@ class CompletionAndSecretsTests(unittest.TestCase):
                 app.start_btn = app.stop_btn = app.status_chip = app.report_btn = SimpleNamespace(configure=lambda **kw: None)
                 app.status = SimpleNamespace(set=labels.append)
                 app.log = SimpleNamespace(see=lambda *args: None)
-                app.refresh_ports = app.sync_findings = app.secrets_refresh = lambda: None
+                app.refresh_ports = app.secrets_refresh = lambda: None
+                app.sync_findings = lambda **kwargs: None
                 app.open_report = lambda **kwargs: Path('fixture-report.html')
                 app.send_report_telegram = lambda path: None
                 app.append_log = lambda message: None
@@ -52,6 +53,7 @@ class CompletionAndSecretsTests(unittest.TestCase):
         app.phase_codes = {}
         app.finished_phases = set()
         app.total_phases = 2
+        app.sync_findings = lambda **kwargs: None
         app.progress = {'value': 0}
         labels = []
         app.progress_text = SimpleNamespace(set=labels.append)

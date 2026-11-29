@@ -690,7 +690,6 @@ phase_6(){
     [[ "$API_EXECUTE_PLAN" != 1 ]] || plan_args+=(--execute-plan)
   fi
   bounded_tool "$api_budget" "$f/api_probe" env AUTH_MODE="$AUTH_MODE" AUTH_USER="$AUTH_USER" AUTH_PASS="$AUTH_PASS" AUTH_SECRET="$AUTH_SECRET" python3 -u "$SCRIPT_DIR/api_probe.py" --base "$BASE" --candidates "$f/requisicoes_candidatas.txt" --out "$f" --limit 24 --schemas-dir "$f" "${plan_args[@]}" || probe_rc=$?
-  cat "$f/api_probe.stdout"
   info "API: resultados em 06_api/api_resultados.tsv; métodos descobertos em operacoes.tsv"
   [[ -n "$API_REQUEST_PLAN" ]] || info "API: revisão automática GET/OPTIONS; POST/PUT/PATCH/DELETE requerem plano explícito com dados de teste."
   return "$probe_rc"

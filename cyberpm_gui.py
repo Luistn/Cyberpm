@@ -1234,6 +1234,12 @@ class Cyberpm:
             return messagebox.showwarning('Alvo',str(exc))
         sc=self.script.get()
         if not Path(sc).exists(): return messagebox.showerror('Script',f'Não encontrado: {sc}')
+        tools = self.script_listing(sc, '--phase-tools') or []
+        tool_lists = dict(line.split('\t', 1) for line in tools if '\t' in line)
+        self.PHASE_TOOLS = {
+            number: tool_lists.get(str(number), type(self).PHASE_TOOLS[number])
+            for number, _ in PHASES
+        }
         phases=(set(BUG_BOUNTY_PHASES) if self.subdomain_batch_active else
                 BUG_BOUNTY_PHASES if getattr(self,'bug_bounty_run',False) else self.selected_phases())
         args=['bash',sc,tgt,'--mode',{'Rápido':'rapido','Completo':'completo','Profundo':'profundo'}[self.scan_mode.get()]]

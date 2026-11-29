@@ -148,8 +148,10 @@ class ClassroomWindowTests(unittest.TestCase):
     def test_john_and_hydra_examples_load_clear_and_close(self):
         john = self.create(JohnWindow)
         john.load_example()
-        self.assertEqual(john.format_name.get(),'sha512crypt')
-        self.assertTrue(Path(john.hashes.get()).is_file())
+        self.assertEqual(john.format_name.get(),'')
+        self.assertEqual(john.hashes.get(),'')
+        self.assertTrue(john.pasted_hash.get().startswith('$6$'))
+        self.assertTrue(Path(john.wordlist.get()).is_file())
         john.clear_example()
         self.assertEqual(john.hashes.get(),'')
         self.assertIsNone(john.inputs)
