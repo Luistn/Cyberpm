@@ -37,6 +37,17 @@ class LogLayoutTests(unittest.TestCase):
             self.assertEqual(app.log.get('1.0', 'end-1c'), '')
             app.append_log('[!] next message\n')
             self.assertIn('next message', app.log.get('1.0', 'end'))
+            app.open_terminal_log()
+            app.toggle_log_pause()
+            self.assertEqual(app.log_pause_label.get(), '▶')
+            app.append_log('[!] buffered message\n')
+            for view in (app.log, app.terminal_log):
+                self.assertNotIn('buffered message', view.get('1.0', 'end'))
+            app.toggle_log_pause()
+            self.assertEqual(app.log_pause_label.get(), '⏸')
+            for view in (app.log, app.terminal_log):
+                self.assertEqual(view.get('1.0', 'end').count('buffered message'), 1)
+                self.assertIn('warning', view.tag_names('2.0'))
             self.assertEqual(app.phase_messages, {1: ['evidence preserved']})
             root.geometry('850x620')
             root.update()

@@ -946,6 +946,10 @@ class Cyberpm:
         c=self.card(logs,'TERMINAL',ACCENT,pady=(0,0))
         c.master.master.pack_configure(fill='both',expand=True)
         actions=tk.Frame(c,bg=PANEL); actions.pack(fill='x',pady=(0,6))
+        self.paused_log_lines = None
+        self.log_pause_label = tk.StringVar(self.root, value='⏸')
+        ttk.Button(actions, textvariable=self.log_pause_label, width=3,
+                   command=self.toggle_log_pause).pack(side='left')
         ttk.Button(actions,text='Limpar log',command=self.clear_log).pack(side='right',padx=(6,0))
         ttk.Button(actions,text='Copiar log',command=lambda:self.copy_panel(widget=self.log)).pack(side='right')
         body=tk.Frame(c,bg=PANEL); body.pack(fill='both',expand=True)
@@ -1413,6 +1417,10 @@ class Cyberpm:
         window.title('CyberPM — Terminal da execução')
         window.geometry('1080x680')
         window.minsize(600, 360)
+        actions = ttk.Frame(window, padding=6)
+        actions.pack(fill='x')
+        ttk.Button(actions, textvariable=self.log_pause_label, width=3,
+                   command=self.toggle_log_pause).pack(side='left')
         view = self.terminal_log = scrolledtext.ScrolledText(
             window, wrap='word', bg=self.log.cget('bg'), fg=self.log.cget('fg'),
             font=('Monospace', 11), padx=12, pady=10)
@@ -1433,7 +1441,19 @@ class Cyberpm:
         view.configure(state='disabled')
         view.see('end')
 
+    def toggle_log_pause(self):
+        pending = self.paused_log_lines
+        if pending is None:
+            self.paused_log_lines = []
+            self.log_pause_label.set('▶')
+            return
+        self.paused_log_lines = None
+        self.log_pause_label.set('⏸')
+        self.render_log_lines(pending)
+
     def clear_log(self):
+        if self.paused_log_lines is not None:
+            self.paused_log_lines.clear()
         self.log.delete('1.0', 'end')
         self.update_terminal_log()
 
@@ -1454,6 +1474,12 @@ class Cyberpm:
 
     def append_log(self, text, tag=None):
         lines = [(line, tag or log_tag(line)) for line in text.splitlines(keepends=True)]
+        if self.paused_log_lines is not None:
+            self.paused_log_lines.extend(lines)
+            return
+        self.render_log_lines(lines)
+
+    def render_log_lines(self, lines):
         for line, line_tag in lines:
             self.log.insert('end', line, line_tag)
         self.log.see('end')
@@ -1677,7 +1703,7 @@ class Cyberpm:
                 self.alert_count.set(str(int(self.alert_count.get())+1))
                 self.sync_findings()
             return
-        self.append_log(l+'\n',log_tag(l)); self.log.see('end')
+        self.append_log(l+'\n',log_tag(l))
         if self.current_phase in self.phase_messages:
             messages=self.phase_messages[self.current_phase]
             messages.append(l)
@@ -1701,7 +1727,6 @@ class Cyberpm:
             report_path=self.open_report(open_browser=False)
             self.append_log( '[RELATÓRIO] Gerado automaticamente: '+str(report_path)+'\n')
             self.send_report_telegram(report_path)
-            self.log.see('end')
         except Exception as exc:
             self.append_log( f'[ERRO] Não foi possível gerar relatório: {exc}\n')
         try:
@@ -2147,7 +2172,7 @@ __COVERAGE__
         if root and (self.running or self.brute_running):
             return messagebox.showinfo('Rede em uso','Aguarde ou interrompa a auditoria antes de alterar Tor, AnonSurf ou a interface de rede.')
         full=(self._root() if root else [])+cmd
-        self.append_log(f'\n[ANON] {label}: $ {" ".join(full)}\n'); self.log.see('end')
+        self.append_log(f'\n[ANON] {label}: $ {" ".join(full)}\n')
         def w():
             try:
                 p=subprocess.run(full,capture_output=True,text=True,timeout=180)
