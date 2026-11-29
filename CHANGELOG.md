@@ -1,3 +1,10 @@
+# v1.7.37
+
+- Melhorias no relatório HTML.
+- Reorganização dos achados e evidências.
+- Melhorias na interface gráfica.
+- Atualização dos testes automatizados.
+
 # v1.7.36
 
 - Selecione um APK ou uma pasta de código em **Análise local**, na tela principal, e clique em **Iniciar**.

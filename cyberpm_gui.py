@@ -18,6 +18,8 @@ import tkinter.font as tkfont
 from tkinter import filedialog, messagebox, scrolledtext, ttk
 from pathlib import Path
 from urllib.parse import urlparse, urljoin
+from urllib.request import build_opener
+from api_probe import NoRedirect, probe
 
 ROOT = Path(__file__).resolve().parent
 from update_checker import display_version
@@ -401,7 +403,8 @@ class Cyberpm:
         ttk.Checkbutton(actions,text='WPScan',variable=self.wordpress).grid(row=0,column=5,padx=3,pady=3)
         ttk.Button(actions,text='Terminal',style='Toolbar.TButton',command=self.open_terminal_log).grid(row=0,column=6,sticky='ew',padx=2,pady=3)
         actions.columnconfigure(tuple(range(7)),weight=1,uniform='actions')
-        for title, builder in (('Brute force',self.sec_brute),('Acesso e sessao',self.sec_auth),
+        for title, builder in (('Testar métodos HTTP',self.sec_http_methods),
+                               ('Brute force',self.sec_brute),('Acesso e sessao',self.sec_auth),
                                ('Rede e anonimato',self.sec_anon),('Telegram',self.sec_tg)):
             window=tk.Toplevel(self.root)
             window.withdraw()
@@ -417,6 +420,7 @@ class Cyberpm:
                ('Bug Bounty',self.open_bug_bounty),
                ('Guia de ferramentas',self.open_bounty_guide),
                (None,None),
+               ('Testar métodos HTTP',lambda:self.open_tool_window('Testar métodos HTTP')),
                ('Gerador de listas',self.open_study_lists),
                ('Scan PHP',self.open_php2shell),
                ('Hydra',self.open_hydra),
@@ -454,6 +458,87 @@ class Cyberpm:
         window=self.tool_windows[title]
         window.deiconify()
         window.lift()
+
+    def sec_http_methods(self, parent):
+        card = self.card(parent, 'REQUISIÇÃO HTTP', ACCENT)
+        card.columnconfigure(0, weight=1)
+        method = tk.StringVar(value='POST')
+        endpoint = tk.StringVar()
+        content_type = tk.StringVar(value='application/json')
+        result = tk.StringVar()
+        window = parent.winfo_toplevel()
+
+        self.lbl(card, 'Método', 0)
+        ttk.Combobox(card, textvariable=method, state='readonly',
+                     values=('POST', 'PUT', 'DELETE')).grid(row=1, column=0, sticky='ew')
+        self.lbl(card, 'URL completa do endpoint', 2)
+        ttk.Entry(card, textvariable=endpoint).grid(row=3, column=0, sticky='ew')
+        self.lbl(card, 'Content-Type do corpo', 4)
+        ttk.Entry(card, textvariable=content_type).grid(row=5, column=0, sticky='ew')
+        self.lbl(card, 'Corpo da requisição (opcional)', 6)
+        body = tk.Text(card, height=8, wrap='word', bg=PANEL2, fg=FG, insertbackground=FG)
+        body.grid(row=7, column=0, sticky='ew')
+
+        def send():
+            url = endpoint.get().strip()
+            selected = method.get()
+            data = body.get('1.0', 'end-1c').encode('utf-8') or None
+            media_type = content_type.get().strip()
+            try:
+                parsed = urlparse(url)
+                valid_url = (parsed.scheme in ('http', 'https') and parsed.hostname
+                             and parsed.username is None and not parsed.fragment
+                             and (parsed.port is None or parsed.port > 0)
+                             and not any(char.isspace() or ord(char) < 32 for char in url))
+            except ValueError:
+                valid_url = False
+            if not valid_url:
+                result.set('Informe uma URL HTTP(S) completa, sem credenciais ou fragmento.')
+                return
+            if data is not None and len(data) > 65536:
+                result.set('O corpo da requisição deve ter no máximo 64 KiB.')
+                return
+            if data and (not media_type or any(not 32 <= ord(char) <= 126 for char in media_type)):
+                result.set('Informe um Content-Type válido para o corpo.')
+                return
+            if not messagebox.askokcancel('Enviar requisição',
+                                          f'{selected} {url}\n\nA requisição pode alterar dados no servidor.',
+                                          parent=window):
+                return
+            headers = {'Content-Type': media_type} if data else {}
+            responses = queue.Queue()
+            button.configure(state='disabled')
+            result.set('Aguardando resposta…')
+
+            def request():
+                response = probe(build_opener(NoRedirect()), url, selected, headers, 10, data)
+                responses.put(response)
+
+            def poll():
+                try:
+                    response = responses.get_nowait()
+                except queue.Empty:
+                    window.after(100, poll)
+                    return
+                button.configure(state='normal')
+                if response['status'] is None:
+                    result.set(response['assessment'].capitalize())
+                    return
+                details = [f"HTTP {response['status']} · {response['elapsed_ms']} ms",
+                           response['assessment']]
+                if response.get('content_type'):
+                    details.append(f"Content-Type · {response['content_type']}")
+                if response.get('allow'):
+                    details.append(f"Allow · {response['allow']}")
+                result.set('\n'.join(details))
+
+            threading.Thread(target=request, daemon=True).start()
+            window.after(100, poll)
+
+        button = ttk.Button(card, text='Enviar requisição…', command=send)
+        button.grid(row=8, column=0, sticky='w', pady=8)
+        tk.Label(card, textvariable=result, bg=PANEL, fg=FG, justify='left',
+                 wraplength=540).grid(row=9, column=0, sticky='w')
 
     def show_main(self):
         self.welcome.pack_forget()
@@ -1764,18 +1849,7 @@ class Cyberpm:
             for line in f.read_text(errors='replace').splitlines():
                 p=line.split('\t',4)
                 if len(p)==5: rows.append(p)
-        tools={'Recon':'whois, RDAP, dig, subfinder, assetfinder, curl/crt.sh', 'Crawl':'gau, waybackurls, katana, ffuf, curl',
-               'Arquivos sensíveis':'curl', 'API exposta':'curl', 'Scanner — requer validação':'nuclei',
-               'SQLi':'sqlmap', 'XSS':'dalfox', 'Cabeçalhos':'curl', 'CORS':'curl',
-               'JavaScript / segredos':'curl, grep', 'Inventário de endpoints JS':'curl, grep', 'Possíveis segredos (não confirmados)':'curl, grep', 'CVE potencial':'vulnx, nuclei/nmap + grep',
-               'IDOR / BOLA':'grep (candidatos; não confirmado)', 'Identificadores':'grep (inventário)'}
         status='Interrompido' if self.stop_requested else self.status.get()
-        items=[]
-        for sev,asset,cat,msg,evid in rows:
-            cells=[report_links(v) for v in
-                (classification(sev,cat,msg,evid)[0],sev,asset,cat,msg,tools.get(cat,tools.get(cat.split(' — ',1)[0],'Ver evidência da fase')))]
-            cells.append(report_path_link(evid,base))
-            items.append('<tr>'+''.join('<td>'+v+'</td>' for v in cells)+'</tr>')
         from collections import Counter
         counts=Counter(sev for sev,_,_,_,_ in rows)
         phase_codes=getattr(self,'phase_codes',{})
@@ -1786,42 +1860,69 @@ class Cyberpm:
             ('Fases encerradas',f'{len(self.finished_phases)}/{self.total_phases}'),
             ('Fases processadas sem erro',successful),('Não executadas',skipped),('Falhas/parciais',failed),
             ('Achados registrados',len(rows)),('Críticos',counts.get('CRÍTICO',0)),('Altos',counts.get('ALTO',0))))
-        table_rows=''.join(items) or '<tr><td colspan="7" class="empty">Nenhum achado registrado nesta execução.</td></tr>'
         doc=("""<!doctype html><html lang="pt-BR"><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>Relatório de varredura</title>
 <style>
 :root{color-scheme:dark;--bg:#0b0f15;--panel:#151b24;--line:#303846;--text:#e8edf4;--muted:#9ba7b8;--blue:#67a6ff}
 *{box-sizing:border-box}body{font:14px/1.6 system-ui,Arial,sans-serif;background:var(--bg);color:var(--text);margin:0}
-main{max-width:1500px;margin:auto;padding:32px 24px 80px}header{padding:28px;background:linear-gradient(120deg,#1a2638,#131a24);border:1px solid var(--line);border-radius:16px;margin-bottom:22px}
+main{max-width:1120px;margin:auto;padding:32px clamp(14px,3vw,32px) 72px}header{padding:clamp(16px,4vw,32px);background:#151e2c;border:1px solid var(--line);border-radius:16px;margin-bottom:22px}
 h1{margin:0 0 8px;font-size:28px;color:#fff}h2{font-size:19px;margin:32px 0 12px;border-bottom:1px solid var(--line);padding-bottom:8px}
 h3{font-size:16px;color:var(--blue);margin:24px 0 8px}h4{font-size:13px;color:#c6d3e5}
-.sub{color:var(--muted);margin:0}.metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin:18px 0 26px}
-.metric{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:18px}.metric span{display:block;color:var(--muted);font-size:12px}.metric strong{display:block;font-size:25px;margin-top:4px}
-.table-wrap{overflow-x:auto;border:1px solid var(--line);border-radius:12px}table{border-collapse:collapse;width:100%;min-width:1050px}td,th{border-bottom:1px solid var(--line);padding:12px;text-align:left;vertical-align:top;overflow-wrap:anywhere;max-width:420px}th{background:#202b39;color:#bcd0e9;position:sticky;top:0}tr:nth-child(even){background:#111923}.empty{text-align:center;color:var(--muted)}
+.sub{color:var(--muted);margin:0}.target{font-size:17px;overflow-wrap:anywhere;margin:0 0 6px}
+.metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(132px,1fr));gap:8px;margin:18px 0}
+.metric{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px}.metric span{display:block;color:var(--muted);font-size:12px}.metric strong{display:block;font-size:22px;margin-top:2px}
+nav{display:flex;flex-wrap:wrap;gap:6px 16px;padding:10px 0}nav a{text-underline-offset:4px}
+.table-wrap{overflow-x:auto;border:1px solid var(--line);border-radius:12px}table{border-collapse:collapse;width:100%}td,th{border-bottom:1px solid var(--line);padding:10px;text-align:left;vertical-align:top;overflow-wrap:anywhere}th{background:#202b39;color:#bcd0e9}tr:nth-child(even){background:#111923}
 pre{background:#101722;border:1px solid var(--line);padding:16px;border-radius:10px;white-space:pre-wrap;overflow-wrap:anywhere;max-height:400px;overflow:auto;font-size:12px}
 a{color:var(--blue)}
-details{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px;margin:12px 0}summary{cursor:pointer;color:var(--blue)}.note{color:var(--muted);font-size:12px}
-@media print{body{background:white;color:black}header,.metric,pre,details{background:white;color:black}th{color:black;background:#eee}}
+details{background:var(--panel);border:1px solid var(--line);border-radius:10px;margin:8px 0;min-width:0}
+summary{cursor:pointer;padding:12px 14px;overflow-wrap:anywhere}summary::marker{color:var(--blue)}summary:hover{background:#202b39}
+details[open]>summary{border-bottom:1px solid var(--line)}.detail{padding:4px 14px 12px;overflow-wrap:anywhere}
+.case-meta,.note{color:var(--muted);font-size:12px}.case-meta{display:block;padding-left:16px}.severity{font-weight:700}.severity-high{color:#ffab91}
+dl{margin:12px 0}dt{font-weight:700}dd{margin:2px 0 12px}
+@media (max-width:480px){main{padding-top:14px}h1{font-size:23px}h2{margin-top:24px}td,th{padding:8px;font-size:13px}pre{padding:10px}}
+@media print{:root{color-scheme:light;--text:#111;--muted:#444;--line:#ccc;--blue:#174f92;--panel:#fff}body,header,.metric,pre,details,th,tr:nth-child(even){background:#fff;color:#111}h1,h4,.severity-high{color:#111}nav{display:none}main{padding:0}}
 </style></head><body><main><header><h1>Relatório de varredura</h1>
-<p class="sub">Estado: __STATUS__ · Alvo: __TARGET__ · Gerado em: __DATE__</p></header>
+<p class="target">__TARGET__</p><p class="sub">__STATUS__ · __DATE__</p></header>
+<nav aria-label="Seções do relatório"><a href="#achados">Achados</a><a href="#cobertura">Cobertura</a><a href="#inventario">Inventário</a><a href="#diagnostico">Diagnóstico</a></nav>
 <div class="metrics">__CARDS__</div>
-<nav aria-label="Seções do relatório"><a href="#cobertura">Cobertura por fase</a> · <a href="#achados">Achados</a> · <a href="#inventario">Inventário</a></nav>
-__COVERAGE__
 <h2 id="achados">Achados e observações</h2>
-<p class="note">Classificações automáticas são indicativas e exigem validação manual. Recursos externos não comprovam falhas no alvo.</p>
-<div class="table-wrap"><table><thead><tr><th>Classificação</th><th>Severidade</th><th>Ativo</th><th>Categoria</th><th>Descrição</th><th>Ferramenta</th><th>Evidência</th></tr></thead><tbody>__ROWS__</tbody></table></div>
-""").replace('__STATUS__',html.escape(status)).replace('__TARGET__',html.escape(self.target.get())).replace('__DATE__',time.strftime('%d/%m/%Y %H:%M:%S')).replace('__CARDS__',cards).replace('__ROWS__',table_rows)
+""").replace('__STATUS__',html.escape(status)).replace('__TARGET__',html.escape(self.target.get())).replace('__DATE__',time.strftime('%d/%m/%Y %H:%M:%S')).replace('__CARDS__',cards)
+        severity_order={'CRÍTICO': 0, 'ALTO': 1, 'MÉDIO': 2, 'BAIXO': 3, 'INFORMATIVO': 5}
+        if not rows:
+            doc+='<p class="note">Nenhum achado registrado nesta execução.</p>'
+        for sev,asset,category,message,evidence in sorted(rows, key=lambda row: severity_order.get(row[0],4)):
+            item=finding_explanation(sev,category,message,evidence)
+            severity_class='severity severity-high' if sev in ('CRÍTICO','ALTO') else 'severity'
+            tool=TOOLS_BY_CATEGORY.get(category,TOOLS_BY_CATEGORY.get(category.split(' — ',1)[0],''))
+            doc+=(f'<details class="case"><summary><strong>{html.escape(category)}</strong> · {html.escape(message)}'
+                  f'<span class="case-meta"><span class="{severity_class}">{html.escape(sev)}</span>'
+                  f' · {html.escape(item["status"])}</span></summary><div class="detail"><dl>')
+            for label,value in (
+                ('Ativo', asset), ('Ferramenta', tool), ('Classificação', item['reason']),
+                ('Impacto', item['impact']), ('Validação', item['validate']),
+                ('Correção', item['fix']), ('Reteste', item['retest'])
+            ):
+                if value:
+                    doc+=f'<dt>{label}</dt><dd>{report_links(value)}</dd>'
+            if evidence:
+                doc+=f'<dt>Evidência</dt><dd>{report_path_link(evidence,base)}</dd>'
+            doc+='</dl>'
+            if category=='CVE potencial':
+                doc+='<h4>Contexto da CVE</h4><pre>'+html.escape(cve_guidance(message,self.output_dir))+'</pre>'
+            doc+='</div></details>'
+        connection_section=''
         # Quadro estruturado de registro do domínio, incluído também em relatórios parciais.
         connection=base/'00_conexao'/'estado.json'
         if connection.is_file():
             try:
                 health=json.loads(connection.read_text(encoding='utf-8'))
-                doc+='<h2>Conectividade antes da varredura</h2><p>'+html.escape(health.get('message',''))+'</p>'
+                connection_section='<h2>Conectividade antes da varredura</h2><p>'+html.escape(health.get('message',''))+'</p>'
             except (ValueError,OSError):
-                doc+='<p>Diagnóstico de conexão indisponível.</p>'
+                connection_section='<p>Diagnóstico de conexão indisponível.</p>'
         domain_path=base/'01_recon'/'dominio_dados.json'
-        domain_section=['<h2>Informações do domínio — WHOIS / RDAP / DNS</h2>']
+        domain_section=['<details><summary>Informações do domínio · WHOIS, RDAP e DNS</summary><div class="detail">']
         if domain_path.is_file():
             try:
                 domain_info=json.loads(domain_path.read_text(encoding='utf-8'))
@@ -1839,30 +1940,7 @@ __COVERAGE__
                 domain_section.append('<p>Não foi possível ler o inventário: '+html.escape(str(exc))+'</p>')
         else:
             domain_section.append('<p class="note">Dados ainda não disponíveis. Execute a Fase 1 para coletar WHOIS, RDAP e DNS.</p>')
-        doc+=''.join(domain_section)
-        cve_sections=[]
-        for _,_,category,message,_ in rows:
-            if category=='CVE potencial':
-                cve_sections.append('<h3>'+html.escape(message)+'</h3><pre>'+html.escape(cve_guidance(message,self.output_dir))+'</pre>')
-        if cve_sections:
-            doc+='<h2>CVEs: contexto, reprodução e correção</h2>'+''.join(cve_sections)
-        explanations=[]
-        for sev,asset,category,message,evidence in rows:
-            item=finding_explanation(sev,category,message,evidence)
-            explanations.append('<article><h3>'+html.escape(category+' — '+message)+'</h3>')
-            for label,value in (
-                ('Classificação', item['status']+': '+item['reason']),
-                ('O que foi encontrado', item['observation']),
-                ('O que pode acontecer', item['impact']),
-                ('Como validar ou reproduzir', item['validate']),
-                ('Como corrigir', item['fix']),
-                ('Como confirmar a correção', item['retest']),
-                ('Evidência', item['evidence'])):
-                formatted=report_path_link(value,base) if label=='Evidência' else report_links(value)
-                explanations.append('<p><strong>'+label+':</strong> '+formatted+'</p>')
-            explanations.append('</article>')
-        doc+='<h2>Explicação dos resultados</h2>'+(''.join(explanations) or '<p>Nenhum achado registrado. Isso não comprova ausência de falhas; consulte a cobertura e as fases incompletas abaixo.</p>')
-        inventory=['<h2 id="inventario">Inventário por fase</h2><p>Resultados informativos não representam, por si só, vulnerabilidades.</p>']
+        inventory=['<h2 id="inventario">Inventário por fase</h2>', *domain_section, '</div></details>']
         saved_states={}
         status_path=base/'fases_status.tsv'
         if status_path.is_file():
@@ -1882,8 +1960,13 @@ __COVERAGE__
         for n,name in PHASES:
             data=self.phase_data(n,limit=None)
             logs=getattr(self,'phase_messages',{}).get(n,[])
-            inventory.append(f'<h3 id="fase-{n}">Fase {n:02d} — {html.escape(name)}</h3><p>Ferramentas: {html.escape(self.PHASE_TOOLS.get(n,"Consultar logs"))}</p>')
             record=saved_states.get(n)
+            limit_file=base/'controle'/f'limite_{n}.txt'
+            skipped_phase=(base/'controle'/f'pular_{n}').is_file()
+            if not (data or logs or record or limit_file.is_file() or skipped_phase):
+                continue
+            inventory.append(f'<details><summary><strong>Fase {n:02d} · {html.escape(name)}</strong></summary>'
+                             f'<div class="detail" id="fase-{n}"><p>Ferramentas · {html.escape(self.PHASE_TOOLS.get(n,"Consultar logs"))}</p>')
             if record:
                 state=record.get('Estado','')
                 label=html.escape(state_labels.get(state,state))
@@ -1891,24 +1974,29 @@ __COVERAGE__
                 inventory.append(f'<p><strong>Situação</strong> {label} · {duration} s</p>')
                 coverage.append(f'<tr><td><a href="#fase-{n}">{n:02d} — {html.escape(name)}</a></td>'
                                 f'<td>{label}</td><td>{duration} s</td></tr>')
-            limit_file=base/'controle'/f'limite_{n}.txt'
             if limit_file.is_file():
                 inventory.append('<p class="note">'+html.escape(limit_file.read_text(encoding='utf-8',errors='replace'))+'</p>')
-            if (base/'controle'/f'pular_{n}').is_file():
+            if skipped_phase:
                 inventory.append('<p class="note">Pulo solicitado pelo usuário. Evidências existentes podem ser parciais.</p>')
             folder=self.PHASE_FILES.get(n,('',[]))[0]
             if folder and (base/folder).is_dir():
                 inventory.append('<p>'+report_path_link(folder,base,'Abrir pasta da fase')+'</p>')
             for filename,count,content in data:
+                preview = len(content) > 32000
+                if preview:
+                    content = content[:16000].rsplit('\n', 1)[0]
                 target=self.target.get().strip()
                 target=target if target.startswith(('http://','https://')) else 'https://'+target
                 formatted=report_links(content,base_url=target if filename=='endpoints.tsv' else None)
                 file_link=report_path_link(Path(folder)/filename,base,filename)
                 inventory.append(f'<h4>{file_link} — {count} linhas</h4><pre style="white-space:pre-wrap;overflow-wrap:anywhere">{formatted}</pre>')
+                if preview:
+                    inventory.append('<p class="note">Prévia. Use o link acima para baixar o arquivo completo.</p>')
             if not data:
                 inventory.append('<p class="note">Sem resultados salvos para esta fase nesta execução. Isso não comprova ausência de falhas.</p>')
             if logs:
-                inventory.append('<details><summary>Log da fase</summary><pre style="white-space:pre-wrap;overflow-wrap:anywhere">'+report_links('\n'.join(logs))+'</pre></details>')
+                inventory.append('<details><summary>Log da fase</summary><div class="detail"><pre>'+report_links('\n'.join(logs))+'</pre></div></details>')
+            inventory.append('</div></details>')
         coverage_section='<h2 id="cobertura">Cobertura por fase</h2>'
         if coverage:
             coverage_section+=('<div class="table-wrap"><table style="min-width:0"><thead>'
@@ -1916,8 +2004,9 @@ __COVERAGE__
                                '</thead><tbody>'+''.join(coverage)+'</tbody></table></div>')
         else:
             coverage_section+='<p>Sem status de fases registrado.</p>'
-        doc=doc.replace('__COVERAGE__',coverage_section,1)
-        diagnostics=['<h2>Diagnóstico de execução</h2>']
+        doc+=coverage_section+connection_section
+        diagnostics=['<h2 id="diagnostico">Diagnóstico de execução</h2>',
+                     '<details><summary>Arquivos e verificações da execução</summary><div class="detail">']
         for check in sorted((base/'00_conexao').glob('rechecagem_fase_*')):
             if not check.is_dir():
                 continue
@@ -1930,7 +2019,9 @@ __COVERAGE__
             path=base/relative
             if path.is_file():
                 diagnostics.append('<h3>'+report_path_link(relative,base)+'</h3><pre style="white-space:pre-wrap">'+report_links(path.read_text(encoding='utf-8',errors='replace'))+'</pre>')
-        doc += ''.join(inventory) + ''.join(diagnostics) + '</main></body></html>'
+        if len(diagnostics)==2:
+            diagnostics.append('<p class="note">Nenhum arquivo de diagnóstico disponível.</p>')
+        doc += ''.join(inventory) + ''.join(diagnostics) + '</div></details></main></body></html>'
         dest=base/'relatorio.html'; dest.write_text(doc,encoding='utf-8')
         if open_browser:
             self._launch_report(dest)

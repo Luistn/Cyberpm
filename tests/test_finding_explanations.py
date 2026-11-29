@@ -61,7 +61,7 @@ class FindingExplanationTests(unittest.TestCase):
             app.total_phases = 1
             app.phase_messages = {}
             report = app.open_report(open_browser=False).read_text(encoding='utf-8')
-            for title in ('O que foi encontrado', 'O que pode acontecer', 'Como validar ou reproduzir', 'Como corrigir', 'Como confirmar a correção'):
+            for title in ('Classificação', 'Impacto', 'Validação', 'Correção', 'Reteste'):
                 self.assertIn(title, report)
             self.assertIn('&lt;script&gt;', report)
             self.assertNotIn('<script>', report)

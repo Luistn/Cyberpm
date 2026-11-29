@@ -651,21 +651,27 @@ phase_4(){
   gurl 12 "$BASE" | grep -oE 'href="[^"]+"|src="[^"]+"' 2>/dev/null \
     | sed -E 's/.*="//; s/"$//' > "$f/links_pagina.txt" 2>/dev/null || true
   python3 "$AUDIT_HELPER" urls --base "$BASE" "$f/links_pagina.txt" > "$f/urls.txt" || return 1
-  have gau && { bounded_tool 60 "$f/gau" gau --timeout 10 --retries 1 --threads 2 "$HOST" || partial=1; cat "$f/gau.stdout" >> "$f/urls.txt"; }
-  have waybackurls && { bounded_tool 60 "$f/wayback" waybackurls "$HOST" || partial=1; cat "$f/wayback.stdout" >> "$f/urls.txt"; }
+  have gau && { bounded_tool 60 "$f/gau" gau --timeout 10 --retries 1 --threads 2 "$HOST" || partial=1; cat "$f/gau.stdout" >> "$f/urls.txt" || return 1; }
+  have waybackurls && { bounded_tool 60 "$f/wayback" waybackurls "$HOST" || partial=1; cat "$f/wayback.stdout" >> "$f/urls.txt" || return 1; }
   if have waymore && [[ "$MODE" != rapido ]]; then
     bounded_tool 120 "$f/waymore" waymore -i "$HOST" -mode U -t 30 -oU "$f/waymore_urls.txt" || partial=1
-    [[ -s "$f/waymore_urls.txt" ]] && cat "$f/waymore_urls.txt" >> "$f/urls.txt"
+    if [[ -s "$f/waymore_urls.txt" ]]; then
+      cat "$f/waymore_urls.txt" >> "$f/urls.txt" || return 1
+    fi
   fi
-  have katana && { bounded_tool 90 "$f/katana" katana -u "$BASE" -silent -d "$depth" -cs "^${ROOT//./\\.}(/|$)" -rl 3 -c 2 || partial=1; cat "$f/katana.stdout" >> "$f/urls.txt"; }
+  have katana && { bounded_tool 90 "$f/katana" katana -u "$BASE" -silent -d "$depth" -cs "^${ROOT//./\\.}(/|$)" -rl 3 -c 2 || partial=1; cat "$f/katana.stdout" >> "$f/urls.txt" || return 1; }
   if have ffuf; then
     bounded_tool 90 "$f/ffuf" ffuf -u "$ROOT/FUZZ" -w /usr/share/wordlists/dirb/common.txt -ac -rate 3 -t 2 -maxtime 85 -mc 200,301,302,403 -s || partial=1
     awk '{print $1}' "$f/ffuf.stdout" | sed "s#^#$ROOT/#" >> "$f/urls.txt"
   fi
   sort -u "$f/urls.txt" -o "$f/urls.txt" 2>/dev/null || true
   python3 "$AUDIT_HELPER" urls --base "$BASE" "$f/urls.txt" > "$f/urls_normalizadas.txt" || return 1
-  mv "$f/urls_normalizadas.txt" "$f/urls.txt"
+  mv "$f/urls_normalizadas.txt" "$f/urls.txt" || return 1
   local n; n=$(wc -l <"$f/urls.txt" 2>/dev/null || echo 0)
+  if (( partial == 0 && n > 0 )); then
+    rm -f -- "$f/links_pagina.txt" "$f/gau.stdout" "$f/wayback.stdout" \
+      "$f/waymore_urls.txt" "$f/katana.stdout" "$f/ffuf.stdout"
+  fi
   info "URLs encontradas: $n"
   if ((n>0)); then
     info "Amostra das URLs (inventário, não vulnerabilidades):"
@@ -736,16 +742,18 @@ phase_6(){
   hdr "FASE 7 · Descoberta de API"
   local f="$OUT/06_api"; mkdir -p "$f"; : > "$f/apis.txt"
   local paths=(swagger.json swagger-ui.html openapi.json api-docs api/v1 api/v2 graphql api/graphql api/forgot-password api/reset-password auth/forgot-password)
-  local p code kind
+  local p code kind capture
   : > "$f/candidatos.txt"
   : > "$f/rotas_get.txt"
   for p in "${paths[@]}"; do
-    code=$(curl -sk -o "$f/${p//\//_}.body" -D "$f/${p//\//_}.headers" -w '%{http_code}' -m 10 --max-filesize 2000000 "${HDRS[@]}" "$ROOT/$p" 2>"$f/${p//\//_}.stderr")
+    capture="$f/${p//\//_}"
+    code=$(curl -sk -o "$capture.body" -D "$capture.headers" -w '%{http_code}' -m 10 --max-filesize 2000000 "${HDRS[@]}" "$ROOT/$p" 2>"$capture.stderr")
     if [[ "$code" == 200 ]]; then
-      if kind=$(python3 "$AUDIT_HELPER" api "$f/${p//\//_}.body"); then
+      if kind=$(python3 "$AUDIT_HELPER" api "$capture.body"); then
         echo "$ROOT/$p" >> "$f/apis.txt"
         info "Documento $kind identificado: $ROOT/$p"
-        python3 "$AUDIT_HELPER" schema-gets --base "$BASE" "$f/${p//\//_}.body" >> "$f/rotas_get.txt" || true
+        python3 "$AUDIT_HELPER" schema-gets --base "$BASE" "$capture.body" >> "$f/rotas_get.txt" || true
+        continue
       else
         echo "$ROOT/$p" >> "$f/candidatos.txt"
         info "HTTP 200 sem documento API validado: $ROOT/$p (possível fallback HTML)"
@@ -754,6 +762,7 @@ phase_6(){
       echo "$ROOT/$p" >> "$f/candidatos.txt"
       info "Candidato API com HTTP $code: $ROOT/$p"
     fi
+    rm -f -- "$capture.body"
   done
   info "Documentos API validados: $(wc -l < "$f/apis.txt") · candidatos: $(wc -l < "$f/candidatos.txt")"
   python3 "$SCRIPT_DIR/endpoint_inventory.py" --base "$BASE" --out "$OUT" || return 1

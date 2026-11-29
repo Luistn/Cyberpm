@@ -31,9 +31,19 @@ class CompleteReportTests(unittest.TestCase):
             (base/'fases_status.tsv').write_text('Fase\tCodigo\tDuracao_segundos\tEstado\n5\t3\t2\tpulada_pelo_usuario\n',encoding='utf-8')
             endpoint=base/'29_js'/'endpoints.tsv'
             endpoint.write_text('Endpoint\tArquivo\nhttps://example.invalid/api?id=1&x=2\tapp.js\n',encoding='utf-8')
+            urls=base/'04_crawl'/'urls.txt'
+            url_inventory='https://example.invalid/primeira\n'+'https://example.invalid/pagina\n'*1500+'URL_FINAL\n'
+            urls.write_text(url_inventory,encoding='utf-8')
             report=app.open_report(open_browser=False).read_text(encoding='utf-8')
             for phase, _ in PHASES:
+                if phase == 4:
+                    continue
                 self.assertIn(f'LAST_PHASE_{phase:02d}',report)
+            self.assertIn('href="./04_crawl/urls.txt"',report)
+            self.assertIn('https://example.invalid/primeira',report)
+            self.assertIn('Prévia. Use o link acima para baixar o arquivo completo.',report)
+            self.assertNotIn('URL_FINAL',report)
+            self.assertEqual(urls.read_text(encoding='utf-8'),url_inventory)
             for marker in ('FIRST_LOG','LAST_LOG','LAST_DIAGNOSTIC','RECHECK_FIXTURE'):
                 self.assertIn(marker,report)
             self.assertIn('href="https://example.invalid/api?id=1&amp;x=2"',report)
