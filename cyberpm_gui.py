@@ -1489,7 +1489,7 @@ class Cyberpm:
         self.render_log_lines(pending)
 
     def clear_log(self):
-        if self.paused_log_lines is not None:
+        if getattr(self, 'paused_log_lines', None) is not None:
             self.paused_log_lines.clear()
         self.log.delete('1.0', 'end')
         self.update_terminal_log()
