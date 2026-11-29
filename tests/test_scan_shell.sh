@@ -11,6 +11,18 @@ HOST=example.invalid
 python3(){ python -B "$@"; }
 mkdir -p "$OUT/bin"
 export PATH="$OUT/bin:$PATH"
+cat > "$OUT/bin/naabu" <<'FIXTURE'
+#!/usr/bin/env bash
+while (($#)); do
+  if [[ "$1" == -o ]]; then
+    printf '%s\n' 'example.invalid:443' 'example.invalid:8443' > "$2"
+    exit
+  fi
+  shift
+done
+exit 2
+FIXTURE
+chmod +x "$OUT/bin/naabu"
 cat > "$OUT/bin/nmap" <<'FIXTURE'
 #!/usr/bin/env bash
 xml=''
@@ -28,6 +40,11 @@ XML
 FIXTURE
 chmod +x "$OUT/bin/nmap"
 phase_2 > "$OUT/ports.log"
+python -B - "$OUT/02_portas/portas.json" <<'PYPORTS'
+import sys
+from port_review import review_inventory
+assert review_inventory(sys.argv[1]) == ('example.invalid', [443, 8443])
+PYPORTS
 grep -q '443/tcp open https' "$OUT/02_portas/portas.txt"
 grep -q 'filtered=999' "$OUT/02_portas/resumo.txt"
 grep -q '^estado=encerrado' "$OUT/02_portas/nmap.exec.txt"

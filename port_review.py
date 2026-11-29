@@ -28,6 +28,22 @@ def inventory(path):
     return host, ports
 
 
+def review_inventory(path):
+    path = Path(path)
+    candidates = path.with_name('naabu_portas.json')
+    try:
+        host, ports = inventory(path)
+    except FileNotFoundError:
+        return inventory(candidates)
+    try:
+        candidate_host, candidate_ports = inventory(candidates)
+    except (OSError, ValueError, KeyError, TypeError):
+        return host, ports
+    if candidate_host == host:
+        ports = sorted(set(ports) | set(candidate_ports))
+    return host, ports
+
+
 def command(host, ports, folder):
     scripts = ['banner', 'http-headers', 'ssl-cert', 'ssh-hostkey']
     if set(ports) & {25, 465, 587}:
@@ -72,11 +88,12 @@ def main():
     parser.add_argument('--inventory', required=True)
     parser.add_argument('--ports', default='')
     parser.add_argument('--no-install', action='store_true')
+    parser.add_argument('--include-candidates', action='store_true')
     args = parser.parse_args()
     path = Path(args.inventory).resolve()
     folder = path.parent
     try:
-        host, available = inventory(path)
+        host, available = (review_inventory if args.include_candidates else inventory)(path)
         selected = {int(value.strip()) for value in args.ports.split(',') if value.strip()} if args.ports else set(available)
         if not selected or not selected.issubset(available):
             raise ValueError('selecione apenas portas do inventário salvo')

@@ -20,8 +20,8 @@ OUT=$(mktemp -d)
 trap 'rm -rf "$OUT"' EXIT
 mkdir -p "$OUT/07_params"
 BASE=https://example.invalid
-AUDIT_HELPER=unused
-python3(){ cat "$OUT/07_params/com_param.txt"; }
+AUDIT_HELPER="$PWD/audit_helpers.py"
+SQLMAP_TIMEOUT=90
 have(){ return 0; }
 # Use only simulated elapsed time; real Git Bash startup time must not alter it.
 unset SECONDS
@@ -33,10 +33,11 @@ bounded_tool(){
   return "$MOCK_RC"
 }
 prepare(){
+  SECONDS=0
   : > "$OUT/durations"
   : > "$OUT/07_params/com_param.txt"
   for ((i=0; i<$1; i++)); do
-    printf 'https://example.invalid/?id=%s\n' "$i" >> "$OUT/07_params/com_param.txt"
+    printf 'https://example.invalid/item/%s?id=1\n' "$i" >> "$OUT/07_params/com_param.txt"
   done
 }
 MODE=completo; MOCK_RC=0
@@ -61,6 +62,6 @@ phase_11 > "$OUT/log"
 MOCK_SECONDS=0
 prepare 20
 if phase_11 > "$OUT/log"; then exit 1; fi
-[[ $(wc -l < "$OUT/durations") == 5 ]]
+[[ $(wc -l < "$OUT/durations") == 10 ]]
 grep -q 'Amostragem limitada' "$OUT/11_sqli/interrupcao.txt"
 printf 'SQLi budget tests passed\n'

@@ -228,7 +228,8 @@ def analyze_file(path, label, result, stop, note, deadline, output=None, hint=No
          lambda: file_report(str(path)))
 
 
-def run_pipeline(value, stop=None, zip_password=None, *, progress=None, hint=None, first=None, output=None):
+def run_pipeline(value, stop=None, zip_password=None, *, progress=None, hint=None, first=None,
+                 output=None, context_only=False):
     if not str(value).strip():
         raise ValueError('Selecione um arquivo ou uma pasta.')
     source = Path(value).expanduser().resolve(strict=True)
@@ -256,6 +257,13 @@ def run_pipeline(value, stop=None, zip_password=None, *, progress=None, hint=Non
         result['files'].append(label)
         if path.stat().st_size > MAX_FILE:
             note(f'{label} excede 8 MB.')
+            return
+        if context_only:
+            if classify(path) in {'text', 'log', 'http', 'encoding'}:
+                with path.open('rb') as handle:
+                    excerpt = handle.read(AI_CONTEXT).decode('utf-8', errors='replace')
+                if excerpt.strip():
+                    result['texts'].append((label, excerpt))
             return
         if zipfile.is_zipfile(path):
             if depth == 0 or archives >= 4:

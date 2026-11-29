@@ -401,7 +401,7 @@ class ImportWindowTests(unittest.TestCase):
                 for key in '222':
                     press(key)
                 self.assertFalse(panel.load_ai_setting())
-                self.assertEqual(str(panel.ai_indicator.cget('foreground')), '#000000')
+                self.assertEqual(str(panel.ai_indicator.cget('foreground')), '#ef4444')
                 with patch.object(panel, 'resolve_with_ai') as manual:
                     for key in '333':
                         press(key)
@@ -416,6 +416,30 @@ class ImportWindowTests(unittest.TestCase):
                 self.assertEqual(panel.flag_value.get(), 'CTF{evidencia_local_confirmada}')
             finally:
                 panel.close()
+
+    def test_folder_uses_enabled_ai_without_running_local_analyzer(self):
+        source = Path(self.directory.name) / 'challenge'
+        source.mkdir()
+        flag = 'CTF{evidencia_local_confirmada}'
+        (source / 'readme.txt').write_text(flag, encoding='utf-8')
+        answer = {'flag': flag, 'encontrada': True, 'confidence': 'alta',
+                  'steps': [], 'reasoning': '', 'next': ''}
+        panel = CtfWindow(self.root)
+        try:
+            for key in '111':
+                panel.ai_shortcut(SimpleNamespace(char=key, widget=panel, state=0))
+            with patch('ctf_window.filedialog.askdirectory', return_value=str(source)), \
+                 patch('ctf_window.load_config', return_value={'api_key': 'test'}), \
+                 patch('ctf_autosolve.analyze_file') as local, \
+                 patch('ctf_autosolve.ai_solve', return_value=answer) as solve:
+                panel.choose_ctf_to_solve(folder=True)
+                self.wait_for(lambda: not panel.import_window.busy and not panel.busy)
+            local.assert_not_called()
+            solve.assert_called_once()
+            self.assertEqual(solve.call_args.args[2]['texts'], [('readme.txt', flag)])
+            self.assertEqual(panel.flag_value.get(), flag)
+        finally:
+            panel.close()
 
     def test_main_panel_reuses_importer_and_populates_tools(self):
         panel=CtfWindow(self.root);panel.withdraw()

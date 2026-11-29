@@ -13,6 +13,7 @@ MODE="completo"
 JS_MAX="${JS_MAX:-60}"
 MAXRERUN="${MAXRERUN:-3}"
 NMAP_TIMEOUT="${NMAP_TIMEOUT:-900}"
+NAABU_TIMEOUT="${NAABU_TIMEOUT:-90}"
 NUCLEI_TIMEOUT="${NUCLEI_TIMEOUT:-900}"
 API_TIMEOUT="${API_TIMEOUT:-300}"
 SQLMAP_TIMEOUT="${SQLMAP_TIMEOUT:-300}"
@@ -52,7 +53,7 @@ HDRS=()
 R=$'\033[0m'; B=$'\033[1m'; RD=$'\033[31m'; GR=$'\033[32m'; YL=$'\033[33m'
 BL=$'\033[34m'; MG=$'\033[35m'; CY=$'\033[36m'
 
-PHASE_TOOLS=('' 'whois, RDAP, dig, subfinder, assetfinder, curl (crt.sh)' 'nmap' 'whatweb, wafw00f, wpscan, curl' 'gau, waybackurls, katana, ffuf, curl' 'curl, parser HTML' 'js_downloader.py, Retire.js, análise local' 'curl, api_probe.py (GET/OPTIONS)' 'grep, Arjun' 'curl' 'dig' 'análise local de logins' 'curl' 'curl (OPTIONS)' 'curl, testssl.sh' 'nuclei' 'vulnx, inventário local de CVEs' 'sqlmap' 'análise local' 'dalfox' 'curl' 'OWASP ZAP' 'curl' 'análise local' 'análise local' 'análise local' 'curl' 'análise local de dados sensíveis' 'análise local' 'Cyberpm / manual')
+PHASE_TOOLS=('' 'whois, RDAP, dig, subfinder, assetfinder, curl (crt.sh)' 'nmap, naabu' 'whatweb, wafw00f, httpx, wpscan, curl' 'gau, waybackurls, katana, waymore, ffuf, curl' 'curl, parser HTML' 'js_downloader.py, Retire.js, análise local' 'curl, api_probe.py (GET/OPTIONS)' 'grep, Arjun, ParamSpider' 'curl' 'dig' 'análise local de logins' 'curl' 'curl (OPTIONS)' 'curl, testssl.sh' 'nuclei' 'vulnx, inventário local de CVEs' 'sqlmap' 'análise local' 'dalfox' 'curl' 'OWASP ZAP' 'curl' 'análise local' 'análise local' 'análise local' 'curl' 'análise local de dados sensíveis' 'análise local' 'Cyberpm / manual')
 
 phase_tools(){
   local n
@@ -463,19 +464,59 @@ phase_2(){
   local scan_rc=0
   local f="$OUT/02_portas"; mkdir -p "$f"; : > "$f/portas.txt"
   rm -f "$f/scan_status.json" "$f/resumo.txt"
+  local nmap_ports=""
+  if have naabu; then
+    rm -f "$f/naabu.txt" "$f/naabu_list.txt" "$f/naabu_portas.json"
+    local nbudget; nbudget=$(scan_timeout "$NAABU_TIMEOUT") || nbudget=90
+    info "Naabu: varredura rapida das 1000 portas mais comuns em $HOST"
+    bounded_tool "$nbudget" "$f/naabu" naabu -host "$HOST" -top-ports 1000 -rate 1000 -silent -o "$f/naabu.txt" || true
+    awk -F: 'NF>1{print $NF}' "$f/naabu.txt" 2>/dev/null | sort -un | paste -sd, > "$f/naabu_list.txt"
+    if [[ -s "$f/naabu_list.txt" ]]; then
+      nmap_ports=$(cat "$f/naabu_list.txt")
+      info "Naabu: portas candidatas -> $nmap_ports"
+      python3 - "$HOST" "$f/naabu_portas.json" "$nmap_ports" <<'PYNAABU'
+import json, sys
+from pathlib import Path
+host, destination, raw_ports = sys.argv[1:]
+ports = sorted({int(port) for port in raw_ports.split(',')
+                if port.isascii() and port.isdecimal() and 0 < int(port) < 65536})
+path = Path(destination)
+temporary = path.with_suffix('.tmp')
+temporary.write_text(json.dumps({'host': host, 'ports': [{'port': port} for port in ports]},
+                                indent=2), encoding='utf-8')
+temporary.replace(path)
+PYNAABU
+      if [[ -s "$f/naabu_portas.json" && -n "$FIND_FILE" && -n "$TREE_FILE" ]]; then
+        register_finding "INFORMATIVO" "Portas candidatas" \
+          "Naabu registrou portas TCP candidatas para revisão de serviços" "$f/naabu_portas.json"
+      fi
+    else
+      warn "Naabu: nenhuma porta aberta detectada"
+    fi
+  fi
   if have nmap; then
     rm -f "$f/nmap.txt" "$f/nmap.xml"
     local budget
     budget=$(scan_timeout "$NMAP_TIMEOUT") || return 1
-    info "Nmap: conexão TCP nas 1000 portas mais comuns, com motivos dos estados e saída XML"
+    if [[ -n "$nmap_ports" ]]; then
+      info "Nmap: verificando as portas candidatas retornadas pelo Naabu, com saída XML"
+    else
+      info "Nmap: conexão TCP nas 1000 portas mais comuns, com motivos dos estados e saída XML"
+    fi
     if ((budget == 0)); then info "Nmap: aguardando conclusão, sem limite total; use Pular para interromper."
     else info "Nmap: limite total configurado de ${budget}s; interrupção indica cobertura parcial."; fi
     local -a address_options=()
     [[ "$HOST" == *:* ]] && address_options=(-6)
-    bounded_tool "$budget" "$f/nmap" nmap "${address_options[@]}" -Pn -sT -T3 --top-ports 1000 --reason -sV --version-light "$HOST" -oN "$f/nmap.txt" -oX "$f/nmap.xml" || scan_rc=$?
+    local -a port_opts=(--top-ports 1000)
+    [[ -n "$nmap_ports" ]] && port_opts=(-p "$nmap_ports")
+    bounded_tool "$budget" "$f/nmap" nmap "${address_options[@]}" "${port_opts[@]}" -Pn -sT -T3 --reason -sV --version-light "$HOST" -oN "$f/nmap.txt" -oX "$f/nmap.xml" || scan_rc=$?
     python3 "$SCRIPT_DIR/scan_inventory.py" --host "$HOST" --xml "$f/nmap.xml" --out "$f" --exit-code "$scan_rc" || scan_rc=1
     [[ ! -s "$f/resumo.txt" ]] || while IFS= read -r item; do info "$item"; done < "$f/resumo.txt"
   else
+    if [[ -s "$f/naabu.txt" ]]; then
+      info "Nmap ausente: usando resultado do Naabu"
+      awk -F: 'NF>1{printf "%s/tcp open naabu\n", $NF}' "$f/naabu.txt" >> "$f/portas.txt"
+    else
     warn "Nmap ausente: teste TCP limitado, sem identificação de serviços; consulte tcp_status.tsv"
     printf 'ferramenta=TCP fallback\nestado=executando\n' > "$f/nmap.exec.txt"
     printf 'porta\tcodigo\n' > "$f/tcp_status.tsv"
@@ -488,6 +529,7 @@ phase_2(){
       ((tcp_rc != 0)) || echo "$p/tcp open" >> "$f/portas.txt"
     done
     printf 'estado=encerrado\n' >> "$f/nmap.exec.txt"
+    fi
   fi
   local n; n=$(wc -l <"$f/portas.txt" 2>/dev/null || echo 0)
   python3 - "$HOST" "$f" <<'PYPORTS'
@@ -529,7 +571,13 @@ phase_3(){
   if ((WORDPRESS==1)); then
     if have wpscan; then
       info "WordPress: WPScan, plugins/temas por detecção passiva; não confirma exploração"
-      bounded_tool 180 "$f/wpscan" wpscan --url "$BASE" --no-update --ignore-main-redirect --detection-mode passive --plugins-detection passive --plugins-version-detection passive --enumerate vp,vt --max-threads 2 --connect-timeout 10 --request-timeout 10 --format json || partial=1
+      local wpscan_rc=0
+      bounded_tool 180 "$f/wpscan" wpscan --url "$BASE" --no-update --ignore-main-redirect --detection-mode passive --plugins-detection passive --plugins-version-detection passive --enumerate vp,vt --max-threads 2 --connect-timeout 10 --request-timeout 10 --format json || wpscan_rc=$?
+      if ((wpscan_rc == 4)) && grep -Fq 'does not seem to be running WordPress' "$f/wpscan.stdout"; then
+        info "WPScan: inventário não aplicável segundo a identificação do WordPress"
+      elif ((wpscan_rc != 0)); then
+        partial=1
+      fi
       info "WordPress: saída em $f/wpscan.stdout (dados de vulnerabilidades dependem de API configurada no WPScan)"
     else
       warn "WPScan ausente; consulte 00_dependencias/instalacao.log"
@@ -546,6 +594,34 @@ phase_3(){
     cp "$f/waf.stdout" "$f/waf.txt"
   else
     info "WAFW00F não instalado"
+  fi
+  local httpx_bin="" httpx_host="$HOST"
+  if have httpx-toolkit; then
+    httpx_bin=httpx-toolkit
+  elif have httpx && httpx -h 2>&1 | grep -F -- '-tech-detect' > /dev/null; then
+    httpx_bin=httpx
+  fi
+  if [[ -n "$httpx_bin" ]]; then
+    [[ "$httpx_host" != *:* ]] || httpx_host="[$httpx_host]"
+    {
+      printf '%s\n' "$ROOT"
+      if [[ -s "$OUT/02_portas/portas.txt" ]]; then
+        awk -v host="$httpx_host" '
+          $1 ~ /^[0-9]+\/tcp$/ && $2 == "open" {
+            split($1, port, "/")
+            if (port[1] > 0 && port[1] <= 65535 && !seen[port[1]]++)
+              print host ":" port[1]
+          }
+        ' "$OUT/02_portas/portas.txt"
+      fi
+    } > "$f/httpx_alvos.txt"
+    bounded_tool 60 "$f/httpx" "$httpx_bin" -l "$f/httpx_alvos.txt" \
+      -silent -json -status-code -title -web-server -tech-detect \
+      -no-stdin -disable-update-check -rate-limit 10 -timeout 5 -retries 0 || partial=1
+    cp "$f/httpx.stdout" "$f/httpx.jsonl"
+    info "HTTPX: $(wc -l < "$f/httpx.jsonl") respostas registradas em $f/httpx.jsonl"
+  else
+    info "HTTPX da ProjectDiscovery não instalado"
   fi
   gurl 12 "$BASE" | head -c 50000 > "$f/home.html" 2>/dev/null || true
   grep -oiE 'server:[^<]+|x-powered-by:[^<]+' "$f/home.html" >> "$f/tech.txt" 2>/dev/null || true
@@ -571,12 +647,17 @@ phase_4(){
   local depth=3 partial=0
   [[ "$MODE" != profundo ]] || depth=5
   [[ "$MODE" != rapido ]] || depth=2
+  # Preserve the initial page inventory before waiting on external sources.
+  gurl 12 "$BASE" | grep -oE 'href="[^"]+"|src="[^"]+"' 2>/dev/null \
+    | sed -E 's/.*="//; s/"$//' > "$f/links_pagina.txt" 2>/dev/null || true
+  python3 "$AUDIT_HELPER" urls --base "$BASE" "$f/links_pagina.txt" > "$f/urls.txt" || return 1
   have gau && { bounded_tool 60 "$f/gau" gau --timeout 10 --retries 1 --threads 2 "$HOST" || partial=1; cat "$f/gau.stdout" >> "$f/urls.txt"; }
   have waybackurls && { bounded_tool 60 "$f/wayback" waybackurls "$HOST" || partial=1; cat "$f/wayback.stdout" >> "$f/urls.txt"; }
+  if have waymore && [[ "$MODE" != rapido ]]; then
+    bounded_tool 120 "$f/waymore" waymore -i "$HOST" -mode U -t 30 -oU "$f/waymore_urls.txt" || partial=1
+    [[ -s "$f/waymore_urls.txt" ]] && cat "$f/waymore_urls.txt" >> "$f/urls.txt"
+  fi
   have katana && { bounded_tool 90 "$f/katana" katana -u "$BASE" -silent -d "$depth" -cs "^${ROOT//./\\.}(/|$)" -rl 3 -c 2 || partial=1; cat "$f/katana.stdout" >> "$f/urls.txt"; }
-  # fallback: crawl simples
-  gurl 12 "$BASE" | grep -oE 'href="[^"]+"|src="[^"]+"' 2>/dev/null \
-    | sed -E 's/.*="//; s/"$//' >> "$f/urls.txt" 2>/dev/null || true
   if have ffuf; then
     bounded_tool 90 "$f/ffuf" ffuf -u "$ROOT/FUZZ" -w /usr/share/wordlists/dirb/common.txt -ac -rate 3 -t 2 -maxtime 85 -mc 200,301,302,403 -s || partial=1
     awk '{print $1}' "$f/ffuf.stdout" | sed "s#^#$ROOT/#" >> "$f/urls.txt"
@@ -690,7 +771,6 @@ phase_6(){
     [[ "$API_EXECUTE_PLAN" != 1 ]] || plan_args+=(--execute-plan)
   fi
   bounded_tool "$api_budget" "$f/api_probe" env AUTH_MODE="$AUTH_MODE" AUTH_USER="$AUTH_USER" AUTH_PASS="$AUTH_PASS" AUTH_SECRET="$AUTH_SECRET" python3 -u "$SCRIPT_DIR/api_probe.py" --base "$BASE" --candidates "$f/requisicoes_candidatas.txt" --out "$f" --limit 24 --schemas-dir "$f" "${plan_args[@]}" || probe_rc=$?
-  cat "$f/api_probe.stdout"
   info "API: resultados em 06_api/api_resultados.tsv; métodos descobertos em operacoes.tsv"
   [[ -n "$API_REQUEST_PLAN" ]] || info "API: revisão automática GET/OPTIONS; POST/PUT/PATCH/DELETE requerem plano explícito com dados de teste."
   return "$probe_rc"
@@ -699,7 +779,7 @@ phase_6(){
 # ═════════════════════════════ FASE 8 · PARÂMETROS ══════════════════════════
 phase_7(){
   hdr "FASE 8 · Parâmetros"
-  local f="$OUT/07_params"; mkdir -p "$f"
+  local f="$OUT/07_params" partial=0; mkdir -p "$f"
   : > "$f/com_param.txt"
   {
     grep '?' "$OUT/04_crawl/urls.txt" 2>/dev/null || true
@@ -713,12 +793,23 @@ phase_7(){
     : > "$f/arjun.json"
     bounded_tool 90 "$f/arjun" arjun -u "$BASE" -m GET -w small -t 1 -T 8 --rate-limit 2 --disable-redirects -oJ "$f/arjun.json" || true
     python3 "$AUDIT_HELPER" arjun --base "$BASE" "$f/arjun.json" >> "$f/com_param.txt" || warn "Arjun: saída não aproveitada"
+    if have paramspider; then
+      bounded_tool 120 "$f/paramspider" paramspider -d "$HOST" -s || partial=1
+      if grep -Fq 'Error fetching URL' "$f/paramspider.stderr" "$f/paramspider.stdout"; then
+        warn "ParamSpider: falha na consulta ao arquivo histórico; cobertura parcial"
+        partial=1
+      fi
+      grep -E '^https?://[^ ]+\?' "$f/paramspider.stdout" >> "$f/com_param.txt" || {
+        ((partial != 0)) || info "ParamSpider: sem parâmetros novos"
+      }
+    fi
   else
     info "Arjun: opcional, somente modo completo/profundo sem autenticação configurada"
   fi
   sort -u "$f/com_param.txt" -o "$f/com_param.txt"
   grep -oE '[?&][a-zA-Z0-9_]+=' "$f/com_param.txt" 2>/dev/null | tr -d '?&=' | sort -u > "$f/params.txt" || true
   info "Parâmetros: $(wc -l <"$f/params.txt" 2>/dev/null || echo 0)"
+  return "$partial"
 }
 
 # ═══════════════════════════ FASE 5 · ANÁLISE CÓDIGO ════════════════════════
@@ -1291,7 +1382,7 @@ choose_phases(){
 }
 
 installable_pairs(){
-  local pairs=("curl:curl" "whois:whois" "dig:dnsutils" "nmap:nmap" "whatweb:whatweb" "wafw00f:wafw00f" "ffuf:ffuf" "sqlmap:sqlmap" "nuclei:nuclei" "vulnx:vulnx" "subfinder:subfinder" "assetfinder:assetfinder" "jq:jq" "arjun:arjun" "testssl:testssl.sh" "katana:katana" "dalfox:dalfox" "gau:gau" "waybackurls:waybackurls" "npm:npm")
+  local pairs=("curl:curl" "whois:whois" "dig:dnsutils" "nmap:nmap" "whatweb:whatweb" "wafw00f:wafw00f" "ffuf:ffuf" "sqlmap:sqlmap" "nuclei:nuclei" "vulnx:vulnx" "subfinder:subfinder" "assetfinder:assetfinder" "jq:jq" "arjun:arjun" "testssl:testssl.sh" "katana:katana" "dalfox:dalfox" "gau:gau" "waybackurls:waybackurls" "npm:npm" "naabu:naabu" "waymore:waymore" "paramspider:paramspider")
   ((WORDPRESS==0)) || pairs+=("wpscan:wpscan")
   printf '%s\n' "${pairs[@]}"
 }
@@ -1518,6 +1609,18 @@ run_target(){
       warn "Fase $phase_id nao executada: a ultima verificacao nao recebeu resposta HTTP. Consulte 00_conexao. Nao significa ausencia de falhas."
     else
       run_phase_controlled "$phase_id" || phase_rc=$?
+      if ((phase_id == 4 && phase_rc == 124)) && [[ -f "$OUT/controle/limite_4.txt" ]]; then
+        local tool
+        for tool in katana ffuf; do
+          if have "$tool" && [[ ! -f "$OUT/04_crawl/$tool.exec.txt" ]]; then
+            warn "Fase 4: $tool não iniciou antes do limite total."
+          fi
+        done
+        if [[ -f "$OUT/04_crawl/waymore.exec.txt" ]] &&
+           ! grep -Fxq 'estado=encerrado' "$OUT/04_crawl/waymore.exec.txt"; then
+          warn "Fase 4: Waymore foi interrompido pelo limite total."
+        fi
+      fi
     fi
     if [[ -f "$OUT/controle/pular_$phase_id" ]]; then
       phase_rc=3

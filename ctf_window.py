@@ -308,7 +308,7 @@ class CtfWindow(tk.Toplevel):
         return 'break'
 
     def update_ai_indicator(self):
-        self.ai_indicator.configure(text='●', foreground='#22c55e' if self.ai_auto.get() else '#000000')
+        self.ai_indicator.configure(text='●', foreground='#22c55e' if self.ai_auto.get() else '#ef4444')
 
     def set_ai_enabled(self, enabled):
         self.ai_auto.set(enabled)
@@ -328,8 +328,6 @@ class CtfWindow(tk.Toplevel):
             return
         if self.ai_auto.get() and self.solver_result and not self.busy:
             self.maybe_consult_ai()
-        elif not self.busy:
-            self.status.set('IA ligada.' if self.ai_auto.get() else 'IA desligada.')
 
     def open_ai_terminal(self, _event=None, *, credentials=False):
         from ctf_import_window import EVIDENCE_AI_PROMPT
@@ -1380,8 +1378,9 @@ class CtfWindow(tk.Toplevel):
         return self.solver_source or (field.get().strip() if field is not None else '')
 
     def plan_run(self, path, *, first=None, hint=None, force_ai=False, password=None):
+        ai_first = self.ai_auto.get() and Path(path).is_dir()
         self.begin(keep_output=True)
-        self.status.set('Lendo a evidência…')
+        self.status.set('Preparando evidências para a IA…' if ai_first else 'Lendo a evidência…')
 
         def worker():
             def emit(text):
@@ -1390,12 +1389,15 @@ class CtfWindow(tk.Toplevel):
             try:
                 result = ctf_autosolve.run_pipeline(
                     path, self.stop_event, password, first=first, hint=hint,
-                    progress=emit, output=emit)
+                    progress=emit, output=emit, context_only=ai_first)
             except (OSError, ValueError, RuntimeError, zipfile.BadZipFile) as exc:
                 emit(f'Falha na leitura: {exc}')
                 self.events.put(('done', 1))
             else:
-                self.events.put(('plan-complete', (result, force_ai)))
+                if ai_first:
+                    self.events.put(('ai-context', result))
+                else:
+                    self.events.put(('plan-complete', (result, force_ai)))
 
         threading.Thread(target=worker, daemon=True).start()
 
@@ -1568,7 +1570,8 @@ class CtfWindow(tk.Toplevel):
             elif kind == 'ctf-flags':
                 if not self.stop_event.is_set():
                     self.show_ctf_flags(value)
-            elif kind in ('done', 'plan-complete', 'solver-complete'):
+            elif kind in ('done', 'plan-complete', 'solver-complete', 'ai-context'):
+                context = value if kind == 'ai-context' else None
                 local, force_ai = value if kind == 'plan-complete' else (None, False)
                 answer = value if kind == 'solver-complete' else None
                 if kind != 'done':
@@ -1585,6 +1588,9 @@ class CtfWindow(tk.Toplevel):
                 self.pending_extract = self.retry_after_install = self.open_gdb_after_install = None
                 if value != 0 or self.stop_event.is_set():
                     continue
+                if context is not None:
+                    self.solver_result = context
+                    self.ask_ai(context)
                 if local is not None:
                     self.show_solve_result(local)
                     if ctf_autosolve.verdict(local) == 'confirmada':

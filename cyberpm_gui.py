@@ -8,7 +8,7 @@ from gui_helpers import log_tag, scoped_subdomains, report_links, report_path_li
 from startup_screen import WelcomeScreen
 from system_clipboard import write_text
 from terminal_view import configure_terminal, insert_terminal
-from port_review import inventory as read_port_inventory
+from port_review import review_inventory as read_port_inventory
 from login_checks import check_login
 from cve_guidance import guidance as cve_guidance
 from audit_helpers import target_host, target_origin
@@ -98,6 +98,8 @@ KNOW={
 def classification(sev,cat,msg,evid=''):
     """Distingue inventário, hipótese e achado confirmado sem elevar severidade."""
     text=(cat+' '+msg+' '+evid).lower()
+    if cat in ('Subdomínios', 'Inventário de API'):
+        return 'INVENTÁRIO / INFORMATIVO', 'Recurso identificado durante a coleta.'
     if cat == 'Cabeçalhos' and re.search(r'http (?:3|4|5)\d\d', text):
         return 'INCONCLUSIVO / RESPOSTA NÃO REPRESENTATIVA', 'O cabeçalho foi avaliado em uma resposta de erro ou redirecionamento, que pode vir do proxy/WAF. Não confirma a configuração da página normal da aplicação nem uma vulnerabilidade.'
     if 'http 403' in text:
@@ -113,6 +115,31 @@ def classification(sev,cat,msg,evid=''):
     if cat in ('Possíveis segredos (não confirmados)','Scanner — requer validação','CVE potencial','IDOR / BOLA','CORS','Cabeçalhos','API exposta'):
         return 'POTENCIAL / REQUER VALIDAÇÃO', 'Verifique resposta, contexto e impacto antes de confirmar.'
     return 'ACHADO A VALIDAR', 'Necessário reproduzir e verificar o impacto.'
+
+
+def findings_inventory(base):
+    def lines(relative):
+        try:
+            return (base / relative).read_text(encoding='utf-8', errors='replace').splitlines()
+        except OSError:
+            return []
+
+    subdomains = '01_recon/subs.txt'
+    for host in scoped_subdomains(lines(subdomains), base.name):
+        yield 'Subdomínios', host, base / subdomains
+
+    documents = '06_api/apis.txt'
+    for url in dict.fromkeys(line.strip() for line in lines(documents) if line.strip()):
+        yield 'Inventário de API', f'Documentação API · {url}', base / documents
+
+    operations = '06_api/operacoes.tsv'
+    seen = set()
+    for row in csv.DictReader(lines(operations), delimiter='\t'):
+        url, method = row.get('Endpoint'), row.get('Metodo')
+        if not url or not method or (url, method) in seen:
+            continue
+        seen.add((url, method))
+        yield 'Inventário de API', f'{url} · método {method}', base / operations
 
 def finding_explanation(sev, cat, msg, evidence=''):
     status, reason = classification(sev, cat, msg, evidence)
@@ -152,6 +179,8 @@ TOOLS_BY_CATEGORY={
 }
 
 def know(cat, msg=''):
+    if cat in ('Subdomínios', 'Inventário de API'):
+        return 'Consulte o arquivo de evidência da coleta.', 'Revise a exposição esperada do recurso.'
     if cat == 'Cabeçalhos':
         if 'hsts' in msg.lower():
             return (
@@ -386,6 +415,7 @@ class Cyberpm:
             self.tool_windows[title]=window
         links=[('CTF',self.open_ctf),
                ('Bug Bounty',self.open_bug_bounty),
+               ('Analisar app ou site local',self.open_local_analysis),
                ('Guia de ferramentas',self.open_bounty_guide),
                (None,None),
                ('Gerador de listas',self.open_study_lists),
@@ -394,9 +424,7 @@ class Cyberpm:
                ('John',self.open_john),
                ('Sherlock',self.open_sherlock),
                ('Shodan',self.open_shodan),
-               ('HTTPX',self.open_httpx_results),
                ('Resultados de ferramentas',self.open_local_tool_results),
-               ('Análise local',self.open_local_analysis),
                ('Metadados',self.open_metadata),
                ('Brute force',lambda:self.open_tool_window('Brute force')),
                ('Acesso e sessao',lambda:self.open_tool_window('Acesso e sessao')),
@@ -442,7 +470,7 @@ class Cyberpm:
     def sec_alvo(self,L):
         c=self.card(L,'ALVO',ACCENT)
         c.columnconfigure(0,weight=1)
-        self.lbl(c,'Domínio',0)
+        self.lbl(c,'Domínio, URL ou IP',0)
         e=ttk.Entry(c,textvariable=self.target); e.grid(row=1,column=0,columnspan=3,sticky='ew'); e.focus_set()
         self.target_entry=e
         self.lbl(c,'Script',3)
@@ -555,7 +583,7 @@ class Cyberpm:
         if self.running:
             return messagebox.showinfo('Execução','Aguarde a auditoria atual terminar.')
         if not self.target.get().strip():
-            return messagebox.showwarning('Bug Bounty','Informe primeiro o domínio autorizado no campo Alvo.')
+            return messagebox.showwarning('Bug Bounty','Informe primeiro o domínio, a URL ou o IP autorizado no campo Alvo.')
         w=tk.Toplevel(self.root); w.title('Fluxo Bug Bounty'); w.geometry('580x260'); w.configure(bg=BG)
         w.transient(self.root); w.grab_set()
         tk.Label(w,text='Reconhecimento e verificações focadas',bg=BG,fg=FG,
@@ -660,9 +688,8 @@ class Cyberpm:
         path=Path(self.output_dir)/'02_portas'/'portas.json' if self.output_dir else None
         try:
             host,ports=read_port_inventory(path)
-            saved=time.strftime('%d/%m/%Y %H:%M',time.localtime(path.stat().st_mtime))
         except (OSError,ValueError,KeyError,TypeError):
-            host=''; ports=[]; saved=''
+            host=''; ports=[]
         short_host=host if len(host)<=18 else host[:15]+'…'
         label=f'Portas: {len(ports)} · {short_host}' if host else 'Portas: 0'
         self.ports_btn.configure(text=label,state='normal' if ports else 'disabled')
@@ -676,13 +703,17 @@ class Cyberpm:
             return messagebox.showwarning('Portas',f'Inventário indisponível: {exc}')
         window=tk.Toplevel(self.root); window.title('Portas descobertas — '+host); window.geometry('700x440'); window.configure(bg=BG)
         tk.Label(window,text='Serviços do alvo salvo: '+host,bg=BG,fg=FG).pack(anchor='w',padx=12,pady=12)
-        saved=time.strftime('%d/%m/%Y %H:%M',time.localtime(path.stat().st_mtime))
-        tk.Label(window,text=f'Resultado salvo · arquivo de {saved}\nFonte: {path}\nAbrir esta janela não executa uma nova varredura.',bg=BG,fg=MUTED,wraplength=660,justify='left').pack(anchor='w',padx=12)
+        tk.Label(window,text=f'Inventários salvos em {path.parent}\nAs portas do Naabu são candidatas a revisão.',bg=BG,fg=MUTED,wraplength=660,justify='left').pack(anchor='w',padx=12)
         text=tk.Text(window,bg=PANEL,fg=FG,height=12,wrap='word'); text.pack(fill='both',expand=True,padx=12)
         try: content=(path.parent/'portas.txt').read_text(errors='replace')
-        except OSError: content='\n'.join(f'{port}/tcp — inventário salvo' for port in ports)
+        except OSError:
+            content=''
+        confirmed={int(port) for port in re.findall(r'^(\d+)/tcp[ \t]+open\b(?![ \t]+naabu\b)',content,re.MULTILINE)}
+        pending=sorted(set(ports)-confirmed)
+        if pending:
+            content += '\nCandidatas do Naabu: '+', '.join(map(str,pending))+'\n'
         text.insert('end',content); text.configure(state='disabled')
-        selected=tk.StringVar(value=','.join(map(str,ports)))
+        selected=tk.StringVar(value=','.join(map(str,sorted(confirmed & set(ports)))))
         tk.Label(window,text='Portas para revisar (separadas por vírgula)',bg=BG,fg=MUTED).pack(anchor='w',padx=12,pady=(10,2))
         ttk.Entry(window,textvariable=selected).pack(fill='x',padx=12)
         def execute():
@@ -693,7 +724,7 @@ class Cyberpm:
                 if not values or not values.issubset(ports): raise ValueError()
             except ValueError:
                 return messagebox.showwarning('Portas','Selecione somente portas do inventário, separadas por vírgula.')
-            args=[sys.executable,'-u',str(ROOT/'port_review.py'),'--inventory',str(path),'--ports',','.join(map(str,sorted(values)))]
+            args=[sys.executable,'-u',str(ROOT/'port_review.py'),'--inventory',str(path),'--include-candidates','--ports',','.join(map(str,sorted(values)))]
             if not self.install_tools.get() or (
                 not shutil.which('nmap') and not messagebox.askyesno(
                     'Instalar Nmap', 'O CyberPM tentará instalar o Nmap (pacote nmap). Continuar?',
@@ -1012,8 +1043,8 @@ class Cyberpm:
     # Inventário de cada fase, independente de ser vulnerabilidade.
     PHASE_FILES={
         1:('01_recon',['dominio_resumo.txt','dominio_dados.json','dns_avancado.json','rdap.json','dns.txt','whois.txt','subs.txt','ferramentas.tsv']),
-        2:('02_portas',['portas.txt','nmap.txt','resumo.txt','scan_status.json','nmap.exec.txt','nmap.stderr','nmap.stdout','tcp_status.tsv','port_review.txt','port_summary.txt','port_review_status.json','port_review.stderr','database_review.json']),
-        3:('03_tech',['whatweb.txt','waf.txt','tech.txt','wpscan.stdout','wpscan.stderr']),
+        2:('02_portas',['portas.txt','naabu_portas.json','nmap.txt','resumo.txt','scan_status.json','nmap.exec.txt','nmap.stderr','nmap.stdout','tcp_status.tsv','port_review.txt','port_summary.txt','port_review_status.json','port_review.stderr','database_review.json']),
+        3:('03_tech',['whatweb.txt','waf.txt','tech.txt','httpx.jsonl','httpx.stderr','wpscan.stdout','wpscan.stderr']),
         4:('04_crawl',['urls.txt']),
         5:('08_codigo',['coleta_status.txt','curl.stderr','js.txt','comentarios.txt','indicadores.txt']),
         6:('29_js',['endpoints.tsv','segredos.tsv','download_erros.tsv','lista.txt','retire.json','retire.stderr']),
@@ -1227,13 +1258,19 @@ class Cyberpm:
         if self.running: return
         if self.brute_running: return messagebox.showinfo('Execução','Aguarde os testes de login terminarem.')
         tgt=self.target.get().strip()
-        if not tgt: return messagebox.showwarning('Alvo','Informe o domínio.')
+        if not tgt: return messagebox.showwarning('Alvo','Informe o domínio, a URL ou o IP do site.')
         try:
             origin=target_origin(tgt if '://' in tgt else 'https://'+tgt)
         except ValueError as exc:
             return messagebox.showwarning('Alvo',str(exc))
         sc=self.script.get()
         if not Path(sc).exists(): return messagebox.showerror('Script',f'Não encontrado: {sc}')
+        tools = self.script_listing(sc, '--phase-tools') or []
+        tool_lists = dict(line.split('\t', 1) for line in tools if '\t' in line)
+        self.PHASE_TOOLS = {
+            number: tool_lists.get(str(number), type(self).PHASE_TOOLS[number])
+            for number, _ in PHASES
+        }
         phases=(set(BUG_BOUNTY_PHASES) if self.subdomain_batch_active else
                 BUG_BOUNTY_PHASES if getattr(self,'bug_bounty_run',False) else self.selected_phases())
         args=['bash',sc,tgt,'--mode',{'Rápido':'rapido','Completo':'completo','Profundo':'profundo'}[self.scan_mode.get()]]
@@ -1462,7 +1499,7 @@ class Cyberpm:
     def open_local_analysis(self):
         from local_analysis import LocalAnalysisWindow
 
-        title='Análise local'
+        title='Analisar app ou site local'
         if title not in self.tool_windows:
             self.tool_windows[title]=LocalAnalysisWindow(self.root)
         self.open_tool_window(title)
@@ -1540,76 +1577,6 @@ class Cyberpm:
 
         ttk.Button(toolbar,text='Abrir arquivo…',command=open_results).pack(side='left')
 
-    def open_httpx_results(self):
-        if 'HTTPX' in self.tool_windows:
-            self.open_tool_window('HTTPX')
-            return
-
-        window=tk.Toplevel(self.root)
-        window.title('Cyberpm - HTTPX')
-        window.geometry('920x500')
-        window.transient(self.root)
-        window.protocol('WM_DELETE_WINDOW',window.withdraw)
-        self.tool_windows['HTTPX']=window
-
-        toolbar=ttk.Frame(window,padding=8)
-        toolbar.pack(fill='x')
-        status=tk.StringVar(value='Selecione um arquivo de resultados JSONL do HTTPX.')
-        ttk.Label(toolbar,textvariable=status).pack(side='right')
-
-        table=ttk.Frame(window,padding=(8,0,8,8))
-        table.pack(fill='both',expand=True)
-        results=ttk.Treeview(table,columns=('url','status','title'),show='headings')
-        for column,label,width in (('url','URL',420),('status','Código HTTP',105),('title','Título',320)):
-            results.heading(column,text=label)
-            results.column(column,width=width,stretch=column!='status')
-        vertical=ttk.Scrollbar(table,orient='vertical',command=results.yview)
-        horizontal=ttk.Scrollbar(table,orient='horizontal',command=results.xview)
-        results.configure(yscrollcommand=vertical.set,xscrollcommand=horizontal.set)
-        results.grid(row=0,column=0,sticky='nsew')
-        vertical.grid(row=0,column=1,sticky='ns')
-        horizontal.grid(row=1,column=0,sticky='ew')
-        table.rowconfigure(0,weight=1)
-        table.columnconfigure(0,weight=1)
-
-        def import_results():
-            path=filedialog.askopenfilename(parent=window,title='Abrir resultados do HTTPX',
-                                            filetypes=[('JSONL','*.jsonl'),('Todos','*')])
-            if not path:
-                return
-            try:
-                with open(path,encoding='utf-8-sig') as source:
-                    rows,invalid=self.read_httpx_results(source)
-            except (OSError,UnicodeError) as exc:
-                messagebox.showerror('HTTPX',f'Falha ao ler o arquivo.\n{exc}',parent=window)
-                return
-            results.delete(*results.get_children())
-            for row in rows:
-                results.insert('','end',values=row)
-            status.set(f'{len(rows)} resultados importados | {invalid} linhas inválidas')
-
-        ttk.Button(toolbar,text='Abrir JSONL…',command=import_results).pack(side='left')
-
-    @staticmethod
-    def read_httpx_results(lines):
-        rows=[]
-        invalid=0
-        for line in lines:
-            if not line.strip():
-                continue
-            try:
-                record=json.loads(line)
-            except (ValueError,RecursionError):
-                invalid+=1
-                continue
-            if not isinstance(record,dict) or not isinstance(record.get('url'),str) or not record['url'].strip():
-                invalid+=1
-                continue
-            code=record.get('status_code')
-            title=record.get('title')
-            rows.append((record['url'],code if type(code) is int else '',title if isinstance(title,str) else ''))
-        return rows,invalid
-
     def phase_timed_out(self,number):
         code=self.phase_codes.get(number)
         return code==124 or (code==1 and any(
@@ -1662,6 +1629,7 @@ class Cyberpm:
                     return
                 n=int(value); self.finished_phases.add(n); self.current_phase=None
                 if n==2: self.refresh_ports()
+                if n in (1,7): self.sync_findings(inventory=True)
                 if n in (6,27): self.secrets_refresh()
                 code=self.phase_codes.get(n)
                 if n in self.phase_rows: self.tree.set(self.phase_rows[n],'s','Pulada pelo usuário' if n in getattr(self,'skipped_by_user',set()) else 'Executada' if code==0 else 'Parcial — tempo limite' if self.phase_timed_out(n) else 'Não executada' if code==3 else 'Parcial — crt.sh' if n==1 and code==4 else 'Sem status' if code is None else f'Falha/parcial ({code})')
@@ -1696,7 +1664,7 @@ class Cyberpm:
         self.status_chip.configure(fg=ORANGE if stopped or (code==1 and getattr(self,'scan_finished',False)) else GREEN if code==0 else RED)
         if self.current_phase in self.phase_rows:
             self.tree.set(self.phase_rows[self.current_phase],'s','Interrompida' if stopped else 'Erro')
-        self.sync_findings(); self.report_btn.configure(state='normal')
+        self.sync_findings(inventory=True); self.report_btn.configure(state='normal')
         try:
             report_path=self.open_report(open_browser=False)
             self.append_log( '[RELATÓRIO] Gerado automaticamente: '+str(report_path)+'\n')
@@ -1991,23 +1959,34 @@ __COVERAGE__
         self.detail.pack(side='left',fill='both',expand=True)
         self.sync_findings(force=True)
 
-    def sync_findings(self,force=False):
+    def sync_findings(self,force=False,inventory=False):
         if not self.output_dir or not hasattr(self,'ftree') or not self.ftree.winfo_exists(): return
-        f=Path(self.output_dir)/'achados.tsv'
-        if not f.exists(): return
+        base=Path(self.output_dir)
+        f=base/'achados.tsv'
         try: lines=f.read_text(errors='ignore').splitlines()
-        except Exception: return
-        if len(lines)<=self.seen_findings and not force: return
-        if force: self.ftree.delete(*self.ftree.get_children()); self.find_rows={}; self.seen_findings=0
+        except OSError: lines=[]
+        if force or len(lines)<self.seen_findings:
+            self.ftree.delete(*self.ftree.get_children()); self.find_rows={}; self.seen_findings=0
+            inventory=True
         for line in lines[self.seen_findings:]:
             p=line.split('\t')
             if len(p)<5: continue
-            sev,asset,cat,msg,evid=p[:5]
-            node=self.find_rows.get(asset)
-            if not node:
-                node=self.ftree.insert('','end',text=asset,values=('','',asset),tags=('asset',),open=True); self.find_rows[asset]=node
-            it=self.ftree.insert(node,'end',values=(sev,cat,msg),tags=(sev,)); self.find_rows[it]=evid
+            self.insert_finding(*p[:5])
         self.seen_findings=len(lines)
+        if inventory:
+            for cat,msg,evid in findings_inventory(base):
+                key=(cat,msg)
+                if key not in self.find_rows:
+                    self.find_rows[key]=self.insert_finding('INFORMATIVO',base.name,cat,msg,str(evid))
+
+    def insert_finding(self,sev,asset,cat,msg,evid):
+        node=self.find_rows.get(asset)
+        if not node:
+            node=self.ftree.insert('','end',text=asset,values=('','',asset),tags=('asset',),open=True)
+            self.find_rows[asset]=node
+        item=self.ftree.insert(node,'end',values=(sev,cat,msg),tags=(sev,))
+        self.find_rows[item]=evid
+        return item
 
     def show_detail(self,_e=None):
         sel=self.ftree.selection()
