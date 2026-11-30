@@ -1658,6 +1658,8 @@ run_target(){
     if ((phase_rc == 3)); then
       skipped_phases=$((skipped_phases+1))
       [[ "$phase_state" != processada ]] || phase_state=nao_executada
+    elif ((phase_rc == 124)) && [[ -f "$OUT/controle/limite_$phase_id.txt" ]]; then
+      phase_state=parcial_limite_tempo
     elif ((phase_id == 1 && phase_rc == 4)); then
       phase_state=parcial_fonte_externa
     elif ((phase_rc != 0)); then
@@ -1668,6 +1670,8 @@ run_target(){
       failed_phases=$((failed_phases+1))
       if [[ "$phase_state" == parcial_fonte_externa ]]; then
         warn "Fase 1 concluída com cobertura parcial: crt.sh indisponível ou com resposta inválida. Evidências das demais fontes preservadas."
+      elif [[ "$phase_state" == parcial_limite_tempo ]]; then
+        warn "Fase $phase_id encerrada por limite de tempo com resultados parciais."
       else
         warn "fase $phase_id retornou erro ($phase_rc); consultar evidências"
       fi

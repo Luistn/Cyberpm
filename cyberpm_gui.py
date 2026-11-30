@@ -1957,6 +1957,7 @@ dl{margin:12px 0}dt{font-weight:700}dd{margin:2px 0 12px}
         state_labels={
             'processada':'Processada',
             'erro_ou_parcial':'Falha ou resultado parcial',
+            'parcial_limite_tempo':'Resultado parcial por limite de tempo',
             'parcial_fonte_externa':'Cobertura parcial — crt.sh',
             'nao_executada':'Não executada',
             'nao_executada_sem_conexao':'Sem resposta HTTP',
