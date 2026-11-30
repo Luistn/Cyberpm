@@ -507,8 +507,8 @@ class Cyberpm:
 
     def open_ctf(self):
         messagebox.showinfo(
-            'CTF indisponível',
-            'O CTF está desativado nesta versão do CyberPM.',
+            'CTF',
+            'Sem internet.',
             parent=self.root,
         )
 
