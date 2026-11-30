@@ -1,3 +1,7 @@
+# v1.7.43
+
+- O botão CTF permanece visível e exibe um aviso de indisponibilidade nesta versão.
+
 # v1.7.42
 
 - Restauracao da revisao de exposicao e da analise offline de evidencias.

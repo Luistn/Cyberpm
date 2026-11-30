@@ -506,12 +506,11 @@ class Cyberpm:
         ttk.Checkbutton(c,text='Usar proxychains na auditoria web',variable=self.use_proxychains,command=self.save_prefs).grid(row=2,column=0,columnspan=2,sticky='w',pady=(8,0))
 
     def open_ctf(self):
-        from ctf_window import CtfWindow
-        window = getattr(self, 'ctf_window', None)
-        if window is not None and window.winfo_exists():
-            window.lift()
-            return
-        self.ctf_window = CtfWindow(self.root, tools={'John': self.open_john, 'Hydra': self.open_hydra})
+        messagebox.showinfo(
+            'CTF indisponível',
+            'O CTF está desativado nesta versão do CyberPM.',
+            parent=self.root,
+        )
 
     def open_ctf_manual(self, _event=None):
         window = getattr(self, 'ctf_manual_window', None)
