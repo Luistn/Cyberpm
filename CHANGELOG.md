@@ -1,3 +1,10 @@
+# v1.7.38
+
+- Inventário de API consolidado por endpoint e método, sem arquivos JavaScript e recursos estáticos.
+- Arquivos JavaScript listados separadamente; origens repetidas de operações são agrupadas.
+- Inventário de endpoints baseado em chamadas HTTP, esquemas de API e referências a rotas no código. Referências sem método identificado aparecem como `UNKNOWN`.
+- O limite da fase 2 passa a contabilizar o tempo configurado para o Naabu e o Nmap.
+
 # v1.7.37
 
 - Melhorias no relatório HTML.

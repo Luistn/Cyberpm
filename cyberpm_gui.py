@@ -20,6 +20,7 @@ from pathlib import Path
 from urllib.parse import urlparse, urljoin
 from urllib.request import build_opener
 from api_probe import NoRedirect, probe
+from endpoint_inventory import is_static_asset
 
 ROOT = Path(__file__).resolve().parent
 from update_checker import display_version
@@ -138,10 +139,14 @@ def findings_inventory(base):
     seen = set()
     for row in csv.DictReader(lines(operations), delimiter='\t'):
         url, method = row.get('Endpoint'), row.get('Metodo')
-        if not url or not method or (url, method) in seen:
+        if not url or not method or is_static_asset(url) or (url, method) in seen:
             continue
         seen.add((url, method))
         yield 'Inventário de API', f'{url} · método {method}', base / operations
+
+    manifest = '29_js/manifest.tsv'
+    for url in dict.fromkeys(line.split('\t', 1)[0].strip() for line in lines(manifest) if line.strip()):
+        yield 'JavaScript / segredos', f'Arquivo JavaScript · {url}', base / manifest
 
 def finding_explanation(sev, cat, msg, evidence=''):
     status, reason = classification(sev, cat, msg, evidence)

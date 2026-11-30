@@ -766,7 +766,7 @@ phase_6(){
   done
   info "Documentos API validados: $(wc -l < "$f/apis.txt") · candidatos: $(wc -l < "$f/candidatos.txt")"
   python3 "$SCRIPT_DIR/endpoint_inventory.py" --base "$BASE" --out "$OUT" || return 1
-  info "API: inventário de rotas e métodos em 06_api/operacoes.tsv (inclui formulários e chamadas JS)"
+  info "API: inventário de rotas e métodos em 06_api/operacoes.tsv (inclui operações de esquemas e chamadas identificadas no código)"
   { cat "$f/rotas_get.txt" "$f/endpoints_get.txt";
     grep -E '/(api|graphql|auth)(/|$)' "$f/candidatos.txt" || true;
     cat "$f/apis.txt" "$f/candidatos.txt";
@@ -1520,7 +1520,18 @@ run_phase_controlled(){
   local phase_started=$SECONDS phase_budget=240
   case "$MODE" in rapido) phase_budget=120;; profundo) phase_budget=360;; esac
   case "$phase_id" in
-    2) phase_budget=$(scan_timeout "$NMAP_TIMEOUT") || return 1;;
+    2)
+      phase_budget=$(scan_timeout "$NMAP_TIMEOUT") || return 1
+      if ((phase_budget > 0)) && have naabu; then
+        local naabu_budget
+        naabu_budget=$(scan_timeout "$NAABU_TIMEOUT") || naabu_budget=90
+        if ((naabu_budget == 0)); then
+          phase_budget=0
+        else
+          phase_budget=$((phase_budget + naabu_budget))
+        fi
+      fi
+      ;;
     7) phase_budget=$(scan_timeout "$API_TIMEOUT") || return 1;;
     17) phase_budget=$(scan_timeout "$SQLMAP_TIMEOUT") || return 1;;
     15) phase_budget=$(scan_timeout "$NUCLEI_TIMEOUT") || return 1;;
