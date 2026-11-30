@@ -55,10 +55,47 @@ BL=$'\033[34m'; MG=$'\033[35m'; CY=$'\033[36m'
 
 PHASE_TOOLS=('' 'whois, RDAP, dig, subfinder, assetfinder, curl (crt.sh)' 'nmap, naabu' 'whatweb, wafw00f, httpx, wpscan, curl' 'gau, waybackurls, katana, waymore, ffuf, curl' 'curl, parser HTML' 'js_downloader.py, Retire.js, análise local' 'curl, api_probe.py (GET/OPTIONS)' 'grep, Arjun, ParamSpider' 'curl' 'dig' 'análise local de logins' 'curl' 'curl (OPTIONS)' 'curl, testssl.sh' 'nuclei' 'vulnx, inventário local de CVEs' 'sqlmap' 'análise local' 'dalfox' 'curl' 'OWASP ZAP' 'curl' 'análise local' 'análise local' 'análise local' 'curl' 'análise local de dados sensíveis' 'análise local' 'Cyberpm / manual')
 
+PHASE_PURPOSES=(
+  ''
+  'Consulta registros públicos, DNS e certificados para inventariar o domínio.'
+  'Identifica portas TCP candidatas e coleta informações sobre os serviços observados.'
+  'Identifica tecnologias web e reúne indícios de WAF.'
+  'Reúne URLs de arquivos históricos e do conteúdo observado no site.'
+  'Analisa o HTML da página e inventaria os scripts referenciados.'
+  'Analisa scripts no escopo, bibliotecas e padrões que merecem revisão.'
+  'Inventaria rotas de API e registra respostas GET e OPTIONS.'
+  'Reúne nomes de parâmetros observados nas URLs e respostas.'
+  'Registra respostas de caminhos conhecidos que podem expor informações.'
+  'Inventaria aliases DNS para revisão.'
+  'Identifica possíveis páginas de login nas evidências coletadas.'
+  'Registra cabeçalhos de privacidade da URL base.'
+  'Consulta OPTIONS na URL base para registrar os métodos declarados.'
+  'Coleta cabeçalhos, protocolos TLS e dados do certificado.'
+  'Registra resultados dos modelos de verificação do Nuclei.'
+  'Reúne referências a CVEs e suas fontes.'
+  'Registra resultados da verificação de SQL injection.'
+  'Identifica referências a objetos nas evidências locais para revisão de autorização.'
+  'Registra resultados da verificação de XSS.'
+  'Compara respostas HTTP para uma revisão básica de autorização.'
+  'Registra os resultados da execução do OWASP ZAP.'
+  'Observa cabeçalhos de compartilhamento de recursos entre origens.'
+  'Identifica possíveis parâmetros de redirecionamento nas evidências locais.'
+  'Identifica possíveis entradas associadas a SSRF para revisão.'
+  'Procura indícios de templates nas evidências locais.'
+  'Registra a resposta a uma alteração no cabeçalho Host.'
+  'Procura padrões de identificadores nos dados coletados.'
+  'Apresenta orientação para validar contas.'
+  'Indica a área da interface para testes manuais de senhas.'
+)
+
 phase_tools(){
   local n
   for ((n=1; n<${#PHASE_TOOLS[@]}; n++)); do
-    printf '%s\t%s\n' "$n" "${PHASE_TOOLS[n]}"
+    if [[ "${1:-}" == --phase-plan ]]; then
+      printf '%02d\t%s\t%s\n' "$n" "${PHASE_TOOLS[n]}" "${PHASE_PURPOSES[n]}"
+    else
+      printf '%s\t%s\n' "$n" "${PHASE_TOOLS[n]}"
+    fi
   done
 }
 
@@ -67,6 +104,7 @@ hdr(){
   if [[ "$*" =~ ^FASE\ ([0-9]+) ]]; then
     local phase_number="${BASH_REMATCH[1]}"
     info "Ferramentas da fase $phase_number (conforme disponibilidade): ${PHASE_TOOLS[$phase_number]:-consultar comandos abaixo}"
+    info "O que a fase faz: ${PHASE_PURPOSES[$phase_number]}"
   fi
 }
 info(){ [[ "$VERBOSE" == 1 ]] && printf '%s[·]%s %s\n' "$BL" "$R" "$*"; }
@@ -138,6 +176,7 @@ tg(){
 usage(){
   cat <<EOF
 cyberpm.sh v$VERSION — uso: ./cyberpm.sh <alvo> [opções]
+      --phase-plan   listar fases, ferramentas e objetivos sem executar a auditoria
   -o, --out DIR        pasta de saída (default: ./cyberpm-out)
   -m, --mode M         rapido | completo | profundo
       --js-max N       máx. de arquivos .js a baixar (default 60)
@@ -887,8 +926,9 @@ phase_10(){
     info "Vulnx: consultando até ${VULNX_MAX_QUERIES} produtos/versões do Nmap; CVEs citadas precisam de validação."
     bounded_tool "$vulnx_budget" "$f/vulnx" python3 -u "$SCRIPT_DIR/vulnx_inventory.py" --nmap "$OUT/02_portas/nmap.xml" --max-queries "$VULNX_MAX_QUERIES" --timeout "$VULNX_TIMEOUT" || vulnx_rc=$?
   fi
-  info "CVEs: examinando evidências locais por até 30s; limite externo de ${CVE_TIMEOUT}s."
-  bounded_tool 35 "$f/cve" python3 "$SCRIPT_DIR/cve_inventory.py" --out "$OUT" || cve_rc=$?
+  local cve_budget=35
+  info "CVEs: examinando evidências locais por até 30s; limite externo de ${cve_budget}s."
+  bounded_tool "$cve_budget" "$f/cve" python3 "$SCRIPT_DIR/cve_inventory.py" --out "$OUT" --allow-partial || cve_rc=$?
   if ((cve_rc == 124 || cve_rc == 137)); then
     printf 'CVEs: coleta interrompida por tempo limite; resultado inconclusivo. Consulte cve.exec.txt e cve.stderr.\n' > "$f/resumo.txt"
   fi
@@ -905,7 +945,11 @@ phase_10(){
     info "CVEs: nenhuma referência encontrada nas saídas disponíveis"
   fi
   ((vulnx_rc == 0)) || { warn "Vulnx parcial/falhou (código $vulnx_rc); revisar vulnx.exec.txt, vulnx.stderr e vulnx.stdout"; return 1; }
-  return "$cve_rc"
+  ((cve_rc == 0)) || return "$cve_rc"
+  local coverage
+  coverage=$(python3 -c 'import json, sys; print(json.load(sys.stdin)["partial"])' < "$f/status.json") || return 1
+  [[ "$coverage" != True ]] || return 4
+  return 0
 }
 
 # ═════════════════════════════ FASE 17 · SQLi ═══════════════════════════════
@@ -1597,6 +1641,7 @@ run_target(){
     basic)  HDRS+=(-u "$AUTH_USER:$AUTH_PASS");;
   esac
   choose_phases
+  printf '%s\n' "${SELECTED[@]}" > "$OUT/fases_planejadas.txt"
 
   printf "EVENT|OUTPUT|%s\n" "$OUT"
   install_missing_tools
@@ -1662,6 +1707,8 @@ run_target(){
       phase_state=parcial_limite_tempo
     elif ((phase_id == 1 && phase_rc == 4)); then
       phase_state=parcial_fonte_externa
+    elif ((phase_id == 16 && phase_rc == 4)); then
+      phase_state=parcial_evidencias
     elif ((phase_rc != 0)); then
       phase_state=erro_ou_parcial
     fi
@@ -1672,6 +1719,8 @@ run_target(){
         warn "Fase 1 concluída com cobertura parcial: crt.sh indisponível ou com resposta inválida. Evidências das demais fontes preservadas."
       elif [[ "$phase_state" == parcial_limite_tempo ]]; then
         warn "Fase $phase_id encerrada por limite de tempo com resultados parciais."
+      elif [[ "$phase_state" == parcial_evidencias ]]; then
+        warn "Fase 16 concluída com cobertura parcial. Consulte 10_cves/resumo.txt."
       else
         warn "fase $phase_id retornou erro ($phase_rc); consultar evidências"
       fi
@@ -1680,7 +1729,7 @@ run_target(){
         basic) phase_replay+=(--auth basic --user "$AUTH_USER" --pass "$AUTH_PASS");;
         bearer|cookie) phase_replay+=(--auth "$AUTH_MODE" --secret "$AUTH_SECRET");;
       esac
-      replay_hint "${phase_replay[@]}"
+      [[ "$phase_state" == parcial_evidencias ]] || replay_hint "${phase_replay[@]}"
     fi
     printf 'EVENT|STATUS|%s|%s\n' "$phase_id" "$phase_rc"
     printf "EVENT|END|%s\n" "$phase_id"
@@ -1700,6 +1749,7 @@ run_target(){
 
 # ── args ─────────────────────────────────────────────────────────────────────
 if [[ "${1:-}" == --phase-tools ]]; then phase_tools; exit 0; fi
+if [[ "${1:-}" == --phase-plan ]]; then phase_tools --phase-plan; exit 0; fi
 if [[ "${1:-}" == --missing-installations ]]; then
   [[ "${2:-}" != --wordpress ]] || WORDPRESS=1
   missing_installations

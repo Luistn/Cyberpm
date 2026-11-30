@@ -162,10 +162,12 @@ def save(root, result):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--out', required=True)
+    parser.add_argument('--allow-partial', action='store_true',
+                        help='Retorna sucesso ao gravar um inventário com cobertura parcial.')
     args = parser.parse_args()
     result = collect(args.out)
     print(save(args.out, result), end='', flush=True)
-    return 1 if result['partial'] else 0
+    return 1 if result['partial'] and not args.allow_partial else 0
 
 
 if __name__ == '__main__':

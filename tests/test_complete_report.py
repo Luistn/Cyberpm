@@ -9,6 +9,25 @@ from gui_helpers import report_links, report_path_link
 
 
 class CompleteReportTests(unittest.TestCase):
+    def test_interrupted_report_lists_active_and_pending_phases(self):
+        with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as directory:
+            base=Path(directory)
+            app=Cyberpm.__new__(Cyberpm)
+            app.output_dir=str(base); app.stop_requested=False
+            app.status=SimpleNamespace(get=lambda:'Pronto')
+            app.target=SimpleNamespace(get=lambda:'example.invalid')
+            app.finished_phases=set(); app.total_phases=3
+            (base/'fases_planejadas.txt').write_text('14\n15\n16\n',encoding='utf-8')
+            (base/'fases_status.tsv').write_text(
+                'Fase\tCodigo\tDuracao_segundos\tEstado\n14\t0\t1\tprocessada\n',encoding='utf-8')
+            (base/'interrupcao.json').write_text('{"fase":15,"codigo":-15}',encoding='utf-8')
+            report=app.open_report(open_browser=False).read_text(encoding='utf-8')
+            self.assertIn('Interrompida pelo usuário na fase 15',report)
+            self.assertIn('<td>Pendente após interrupção</td>',report)
+            for phase in (14,15,16):
+                self.assertIn(f'href="#fase-{phase}"',report)
+            self.assertNotIn('href="#fase-17"',report)
+
     def test_every_phase_includes_last_result_and_full_logs(self):
         with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as directory:
             base=Path(directory)

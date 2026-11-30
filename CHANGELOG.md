@@ -1,3 +1,9 @@
+# v1.7.39
+
+- O terminal descreve o objetivo de cada fase. O comando `--phase-plan` lista fases, ferramentas e objetivos sem iniciar a auditoria.
+- O relatório HTML identifica a fase interrompida pelo usuário e lista as fases pendentes.
+- A fase de inventário de CVEs identifica cobertura parcial quando faltam evidências e informa o limite de tempo aplicado.
+
 # v1.7.38
 
 - Inventário de API consolidado por endpoint e método, sem arquivos JavaScript e recursos estáticos.

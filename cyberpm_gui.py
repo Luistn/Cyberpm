@@ -1498,7 +1498,7 @@ class Cyberpm:
     def stop(self):
         if not self.proc or self.proc.poll() is not None: return
         self.stop_requested=True
-        self.current_phase=None
+        self.interrupted_phase=self.current_phase
         self.stop_brute()
         self.status.set('Interrompendo…')
         self.stop_btn.configure(state='disabled')
@@ -1801,6 +1801,14 @@ class Cyberpm:
         self.running=False; self.start_btn.configure(state='normal'); self.stop_btn.configure(state='disabled')
         self.refresh_ports()
         stopped=self.stop_requested
+        if stopped and self.output_dir:
+            try:
+                (Path(self.output_dir)/'interrupcao.json').write_text(json.dumps({
+                    'fase':getattr(self,'interrupted_phase',None),
+                    'codigo':code,
+                }),encoding='utf-8')
+            except OSError as exc:
+                self.append_log(f'[AVISO] Falha ao salvar o estado da interrupção: {exc}\n')
         label,title,warning=execution_outcome(code,getattr(self,'scan_finished',False),stopped)
         _,summary=self.phase_progress_summary()
         self.progress_text.set(f'{label} | {summary}')
@@ -1854,7 +1862,21 @@ class Cyberpm:
             for line in f.read_text(errors='replace').splitlines():
                 p=line.split('\t',4)
                 if len(p)==5: rows.append(p)
-        status='Interrompido' if self.stop_requested else self.status.get()
+        status=self.status.get()
+        interrupted_phase=None
+        interruption_path=base/'interrupcao.json'
+        interrupted=self.stop_requested or interruption_path.is_file()
+        if interrupted:
+            status='Interrompida pelo usuário'
+            try:
+                interrupted_phase=json.loads(interruption_path.read_text(encoding='utf-8')).get('fase')
+            except (OSError,ValueError,AttributeError):
+                if self.stop_requested:
+                    interrupted_phase=getattr(self,'interrupted_phase',None)
+            if type(interrupted_phase) is int and interrupted_phase in dict(PHASES):
+                status+=f' na fase {interrupted_phase:02d}'
+            else:
+                interrupted_phase=None
         from collections import Counter
         counts=Counter(sev for sev,_,_,_,_ in rows)
         phase_codes=getattr(self,'phase_codes',{})
@@ -1953,12 +1975,21 @@ dl{margin:12px 0}dt{font-weight:700}dd{margin:2px 0 12px}
                 for record in csv.DictReader(stream,delimiter='\t'):
                     if str(record.get('Fase','')).isdigit():
                         saved_states[int(record['Fase'])]=record
+        planned_path=base/'fases_planejadas.txt'
+        pending=set()
+        if interrupted and planned_path.is_file():
+            pending={int(line) for line in planned_path.read_text(encoding='utf-8').splitlines()
+                     if line.isdecimal()}
+            pending.difference_update(saved_states)
+            if isinstance(interrupted_phase,int):
+                pending.discard(interrupted_phase)
         coverage=[]
         state_labels={
             'processada':'Processada',
             'erro_ou_parcial':'Falha ou resultado parcial',
             'parcial_limite_tempo':'Resultado parcial por limite de tempo',
             'parcial_fonte_externa':'Cobertura parcial — crt.sh',
+            'parcial_evidencias':'Cobertura parcial — evidências de CVE',
             'nao_executada':'Não executada',
             'nao_executada_sem_conexao':'Sem resposta HTTP',
             'pulada_pelo_usuario':'Pulada pelo usuário',
@@ -1969,11 +2000,16 @@ dl{margin:12px 0}dt{font-weight:700}dd{margin:2px 0 12px}
             record=saved_states.get(n)
             limit_file=base/'controle'/f'limite_{n}.txt'
             skipped_phase=(base/'controle'/f'pular_{n}').is_file()
-            if not (data or logs or record or limit_file.is_file() or skipped_phase):
+            if not (data or logs or record or limit_file.is_file() or skipped_phase or
+                    n in pending or n==interrupted_phase):
                 continue
             inventory.append(f'<details><summary><strong>Fase {n:02d} · {html.escape(name)}</strong></summary>'
                              f'<div class="detail" id="fase-{n}"><p>Ferramentas · {html.escape(self.PHASE_TOOLS.get(n,"Consultar logs"))}</p>')
-            if record:
+            if n==interrupted_phase or n in pending:
+                label='Interrompida pelo usuário' if n==interrupted_phase else 'Pendente após interrupção'
+                inventory.append(f'<p><strong>Situação</strong> {label}</p>')
+                coverage.append(f'<tr><td><a href="#fase-{n}">{n:02d} — {html.escape(name)}</a></td><td>{label}</td><td>—</td></tr>')
+            elif record:
                 state=record.get('Estado','')
                 label=html.escape(state_labels.get(state,state))
                 duration=html.escape(record.get('Duracao_segundos','?'))
