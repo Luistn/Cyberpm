@@ -37,6 +37,7 @@ def main():
     p.add_argument('--pedir-senha', action='store_true', help='solicita senha sem exibi-la no terminal (somente autenticação HTTP Basic)')
     p.add_argument('--sem-instalar', action='store_true', help='não instalar ferramentas automaticamente')
     local_commands = {
+        'revisar-exposicao': 'rce_surfaces.py',
         'exportar-sarif': 'sarif_export.py',
     }
     p.epilog += ' | cyberpm revisar-exposicao --help | cyberpm exportar-sarif --help'

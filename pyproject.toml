@@ -24,7 +24,7 @@ build-backend = "setuptools.build_meta"
 
 [tool.setuptools]
 packages = ["ui"]
-py-modules = ["findings", "sarif_export", "gui_helpers"]
+py-modules = ["findings", "sarif_export", "rce_surfaces", "gui_helpers"]
 
 [tool.setuptools.dynamic]
 version = { file = "VERSION" }

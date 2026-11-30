@@ -1,3 +1,7 @@
+# v1.7.42
+
+- Restauracao da revisao de exposicao e da analise offline de evidencias.
+
 # v1.7.40
 
 - O limite de tempo do OWASP ZAP na fase 21 é registrado como execução parcial. A interface exibe “Executado com ressalvas” quando essa é a condição de encerramento.
