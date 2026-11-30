@@ -1,0 +1,65 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: '0 4 * * 1'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint-shell:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq shellcheck
+      - run: |
+          for script in *.sh; do bash -n "$script" || exit; done
+      - run: shellcheck -S warning -x cyberpm.sh instalar.sh desinstalar.sh
+        continue-on-error: true
+
+  lint-python:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install ruff mypy
+      - run: ruff check --output-format=github sarif_export.py rce_surfaces.py ui/
+      - run: mypy --follow-imports=silent sarif_export.py rce_surfaces.py ui/
+
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq python3-tk xvfb xauth whois dnsutils curl
+      - run: pip install pytest pytest-cov
+      - run: xvfb-run -a python3 -B -m pytest tests -q --cov=. --cov-report=term-missing
+      - run: bash tests/test_shell.sh
+      - run: bash tests/test_tsv_field.sh
+      - run: |
+          python3 cyberpm --h >/dev/null
+          python3 cyberpm --versao
+          bash cyberpm.sh --phase-plan | sed -n '1,3p'
+
+  audit-deps:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install pip-audit
+      - run: pip-audit .
+        continue-on-error: true

@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """Cyberpm v1.0.0 — painel moderno, duas colunas, IP/MAC no painel."""
-import os, json, queue, re, shutil, signal, subprocess, threading, time, csv, html
+import os, json, queue, re, shutil, subprocess, threading, time, csv, html
 import sys
 import shlex
+from ui import events as ui_events, prefs, process, telegram_client, theme, widgets
+from ui.log_model import LogModel, MAX_LINHAS
+from ui.phase_meta import PHASES, ESSENTIAL, BUG_BOUNTY_PHASES
 from gui_helpers import log_tag, scoped_subdomains, report_links, report_path_link, execution_outcome, secret_rows
 from startup_screen import WelcomeScreen
 from system_clipboard import write_text
@@ -32,44 +35,11 @@ LEGACY_CFG = Path.home() / '.config' / 'pentest-gui'
 PREFS = CFG / 'preferencias.json'
 TGCFG = CFG / 'telegram.json'
 
-BG='#0d1117'; PANEL='#161b22'; PANEL2='#1c2129'; HOVER='#262c36'
-BORDER='#21262d'; FG='#e6edf3'; MUTED='#8b949e'
-ACCENT='#2f81f7'; GREEN='#3fb950'; RED='#f85149'; ORANGE='#d29922'
-PURPLE='#a371f7'; PINK='#db61a2'; BLUE='#58a6ff'; ANON='#e3b341'
+from ui.theme import (
+    ACCENT, ANON, BG, BLUE, BORDER, FG, GREEN, HOVER, MUTED, ORANGE,
+    PANEL, PANEL2, PINK, PURPLE, RED,
+)
 
-PHASES=[
- (1,'Reconhecimento'),
- (2,'Portas e serviços'),
- (3,'Tecnologias e WAF'),
- (4,'Páginas e conteúdo'),
- (5,'Análise de código'),
- (6,'JavaScript e segredos'),
- (7,'Descoberta de API'),
- (8,'Parâmetros'),
- (9,'Exposição de informações'),
- (10,'Subdomínio takeover'),
- (11,'Inventário de logins'),
- (12,'Cabeçalhos de privacidade (URL base)'),
- (13,'Métodos HTTP'),
- (14,'Cabeçalhos e TLS'),
- (15,'Vulnerabilidades'),
- (16,'CVEs identificadas'),
- (17,'SQL Injection'),
- (18,'Candidatos IDOR / BOLA'),
- (19,'XSS'),
- (20,'Revisão básica de autorização (final)'),
- (21,'OWASP ZAP (CLI)'),
- (22,'CORS mal configurado'),
- (23,'Candidatos a redirecionamento'),
- (24,'SSRF (heurística)'),
- (25,'Indícios de template (sem teste LFI)'),
- (26,'Resposta a Host alterado (sem CRLF)'),
- (27,'Coleta de identificadores'),
- (28,'Orientação para validar contas'),
- (29,'Teste de senhas (manual no Cyberpm)')]
-ESSENTIAL={1,2,3,4,5,6,7,8,9,15,16}
-# Curated phase set for authorized bounty programs; the general audit is unchanged.
-BUG_BOUNTY_PHASES={1,2,3,4,6,7,8,9,10,12,13,14,15,16,17,18,19,20,22,23,24,25,26,27,28}
 PHASE_RE=re.compile(r'FASE\s+(\d+)')
 ANSI=re.compile(r'\x1b\[[0-9;]*[A-Za-z]')
 SECRET=re.compile(r'(?i)(authorization:\s*(?:bearer|basic)\s+|--bearer\s+|--cookie\s+|--pass\s+|password=|token=)(\S+)')
@@ -269,101 +239,27 @@ class Cyberpm:
         return ''
 
     def load_prefs(self):
-        try:
-            path=PREFS if PREFS.exists() else LEGACY_CFG/'preferencias.json'
-            d=json.loads(path.read_text()); self.use_proxychains.set(d.get('proxychains',False))
-        except Exception: pass
+        path = PREFS if PREFS.exists() else LEGACY_CFG / 'preferencias.json'
+        data = prefs.carregar(path)
+        self.use_proxychains.set(data.get('proxychains', False))
         try:
             path=TGCFG if TGCFG.exists() else LEGACY_CFG/'telegram.json'
             d=json.loads(path.read_text()); self.tg_token.set(d.get('token','')); self.tg_chat.set(d.get('chat',''))
         except Exception: pass
     def save_prefs(self):
-        CFG.mkdir(parents=True,exist_ok=True); PREFS.write_text(json.dumps({'proxychains':self.use_proxychains.get()}))
+        prefs.salvar(PREFS, {'proxychains': self.use_proxychains.get()})
     def save_tg(self):
         CFG.mkdir(parents=True,exist_ok=True); TGCFG.write_text(json.dumps({'token':self.tg_token.get(),'chat':self.tg_chat.get()}))
 
     # ───────────────────────── tema moderno ─────────────────────────
     def theme(self):
-        s=ttk.Style()
-        if 'clam' in s.theme_names(): s.theme_use('clam')
-        F=self.F
-        s.configure('.', background=BG, foreground=FG, fieldbackground=PANEL2,
-                    bordercolor=BORDER, lightcolor=BORDER, darkcolor=BORDER, font=(F,10))
-        s.configure('TFrame', background=BG); s.configure('TLabel', background=BG, foreground=FG, font=(F,10))
-        s.configure('Muted.TLabel', foreground=MUTED)
+        theme.aplicar(self.root, self.F)
 
-        palette = {
-            'TButton': ('#343940', '#484e57', '#25292f', '#292d33', '#aeb7c4'),
-            'Start.TButton': ('#146437', '#187a43', '#104f2b', '#253e30', '#a2c4ae'),
-            'Stop.TButton': ('#a52d38', '#bd3946', '#85242d', '#542e33', '#dfb6ba'),
-        }
-        for name, (background, active, pressed, disabled, muted) in palette.items():
-            colors = [('disabled',disabled),('pressed',pressed),('active',active),('!disabled',background)]
-            s.configure(name,background=background,foreground='#ffffff',borderwidth=1,
-                        bordercolor='#747b84',lightcolor=background,darkcolor=background,
-                        padding=(10,6),font=(F,9))
-            s.map(name,background=colors,lightcolor=colors,darkcolor=colors,
-                  foreground=[('disabled',muted),('!disabled','#ffffff')],
-                  bordercolor=[('focus','#f1f5f9'),('!focus','#747b84')])
+    def card(self, parent, title, color, pady=(0, 12)):
+        return widgets.card(parent, title, color, self.F, pady)
 
-        s.configure('Help.TButton',padding=(2,0),font=(F,8),width=2)
-        s.configure('Toolbar.TButton',padding=(6,5),font=(F,9))
-        for action in ('Start', 'Stop'):
-            s.configure(f'Toolbar.{action}.TButton',padding=(6,5),font=(F,9,'bold'))
-        s.configure('TEntry', fieldbackground=PANEL2, foreground=FG, insertcolor=ACCENT,
-                    bordercolor=BORDER, borderwidth=1, relief='flat', padding=7)
-        s.map('TEntry', bordercolor=[('focus',ACCENT)])
-        s.configure('TCombobox', fieldbackground=PANEL2, background=PANEL2, foreground=FG,
-                    arrowcolor=MUTED, bordercolor=BORDER, borderwidth=1, relief='flat', padding=6)
-        s.map('TCombobox', fieldbackground=[('readonly',PANEL2)], bordercolor=[('focus',ACCENT)])
-        self.root.option_add('*TCombobox*Listbox.background',PANEL)
-        self.root.option_add('*TCombobox*Listbox.foreground',FG)
-        self.root.option_add('*TCombobox*Listbox.selectBackground',ACCENT)
-        s.configure('TCheckbutton', background=PANEL, foreground=FG, font=(F,9), focusthickness=0)
-        s.map('TCheckbutton', background=[('active',PANEL)], foreground=[('disabled',MUTED)])
-
-        s.configure('Treeview', background=PANEL, fieldbackground=PANEL, foreground=FG,
-                    borderwidth=0, relief='flat', rowheight=27, font=(F,10))
-        s.configure('Treeview.Heading', background=PANEL, foreground=MUTED,
-                    borderwidth=0, relief='flat', font=(F,9,'bold'), padding=6)
-        s.map('Treeview', background=[('selected','#1f6feb')], foreground=[('selected','#ffffff')])
-        s.map('Treeview.Heading', background=[('active',PANEL)])
-        s.configure('TProgressbar', background=ACCENT, troughcolor=PANEL2, borderwidth=0, thickness=8)
-        s.configure('Vertical.TScrollbar', background=PANEL2, troughcolor=BG, arrowcolor=MUTED,
-                    borderwidth=0, relief='flat')
-        s.configure('Horizontal.TScrollbar', background=PANEL2, troughcolor=BG, arrowcolor=MUTED, borderwidth=0)
-        s.configure('TPanedwindow', background=BG)
-
-    def card(self,parent,title,color,pady=(0,12)):
-        outer=tk.Frame(parent,bg=BG); outer.pack(fill='x',pady=pady)
-        box=tk.Frame(outer,bg=PANEL,highlightthickness=1,highlightbackground=BORDER)
-        box.pack(fill='both',expand=True)
-        head=tk.Frame(box,bg=PANEL); head.pack(fill='x',padx=15,pady=(13,7))
-        tk.Frame(head,bg=color,width=4,height=15).pack(side='left',padx=(0,9))
-        tk.Label(head,text=title,bg=PANEL,fg=FG,font=(self.F,10,'bold')).pack(side='left')
-        descriptions={
-          'ALVO':'Informe apenas domínios e aplicações dentro do escopo autorizado. Selecione o modo de auditoria.',
-          'AÇÕES':'Inicia, interrompe e acompanha as fases, evidências e relatórios da auditoria.',
-          'ANONIMATO · IP & MAC':'Exibe dados de rede e oferece operações locais. Alterar MAC não garante anonimato.',
-          'FORÇA BRUTA':'Testes repetidos de credenciais podem bloquear contas. Não são iniciados automaticamente e exigem autorização específica.',
-          'AUTENTICAÇÃO':'HTTP Basic, Bearer e Cookie usam credenciais de uma conta autorizada. Login por formulário requer integração específica.',
-          'TELEGRAM':'Configura notificações e envio de relatórios. Não publique token ou relatórios sensíveis.',
-          'PROGRESSO':'Mostra o andamento das fases selecionadas.',
-          'FASES':'Apresenta o status de cada etapa; clique em uma fase para consultar detalhes.',
-          'ACHADOS':'Indícios de segurança exigem validação manual antes de serem tratados como vulnerabilidades.',
-          'LOG':'Registra mensagens e erros do processamento.',
-        }
-        ttk.Button(head,text='?',width=2,style='Help.TButton',command=lambda t=title:messagebox.showinfo('Ajuda — '+t,descriptions.get(t,'Consulte o log e a documentação para detalhes desta seção.'))).pack(side='right')
-        inner=tk.Frame(box,bg=PANEL); inner.pack(fill='both',expand=True,padx=15,pady=(0,13))
-        return inner
-
-    def scrollcol(self,parent):
-        c=tk.Canvas(parent,highlightthickness=0,bg=BG)
-        sb=ttk.Scrollbar(parent,orient='vertical',command=c.yview); c.configure(yscrollcommand=sb.set)
-        sb.pack(side='right',fill='y'); c.pack(side='left',fill='both',expand=True)
-        i=tk.Frame(c,bg=BG); w=c.create_window((0,0),window=i,anchor='nw')
-        i.bind('<Configure>',lambda e:c.configure(scrollregion=c.bbox('all')))
-        c.bind('<Configure>',lambda e:c.itemconfigure(w,width=e.width)); return i
+    def scrollcol(self, parent):
+        return widgets.scrollcol(parent)
 
     # label que usa GRID (para casar com os campos)
     def lbl(self,parent,text,row,col=0,columnspan=3,muted=False):
@@ -850,13 +746,13 @@ class Cyberpm:
             ):
                 args.append('--no-install')
             try:
-                proc=subprocess.Popen(args,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,bufsize=1,cwd=str(ROOT),start_new_session=True)
+                proc=process.start(args, cwd=ROOT)
             except OSError as exc:
                 return messagebox.showerror('Portas',str(exc))
             self.proc=proc; self.running=True; self.stop_requested=False; self.current_phase=None; self.started=time.time()
             self.start_btn.configure(state='disabled'); self.stop_btn.configure(state='normal'); self.report_btn.configure(state='disabled')
             self.status.set('Revisando portas'); self.status_chip.configure(fg=ACCENT)
-            threading.Thread(target=self.reader,daemon=True).start(); self.root.after(1000,self.tick)
+            threading.Thread(target=process.read, args=(self.proc, self.events, clean), daemon=True).start(); self.root.after(1000,self.tick)
         ttk.Button(window,text='Testar serviços das portas selecionadas',command=execute,state='disabled' if self.running else 'normal').pack(pady=12)
 
     def sec_anon(self,L):
@@ -1094,7 +990,7 @@ class Cyberpm:
         c=self.card(logs,'TERMINAL',ACCENT,pady=(0,0))
         c.master.master.pack_configure(fill='both',expand=True)
         actions=tk.Frame(c,bg=PANEL); actions.pack(fill='x',pady=(0,6))
-        self.paused_log_lines = None
+        self.log_model = LogModel()
         self.log_pause_label = tk.StringVar(self.root, value='⏸')
         ttk.Button(actions, textvariable=self.log_pause_label, width=3,
                    command=self.toggle_log_pause).pack(side='left')
@@ -1458,12 +1354,8 @@ class Cyberpm:
         ]))
         self.ports_btn.configure(state='disabled',text='Portas: coletando')
         self.status.set('Executando'); self.status_chip.configure(fg=ACCENT)
-        self.proc=subprocess.Popen(args,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,bufsize=1,cwd=str(ROOT),start_new_session=True)
-        threading.Thread(target=self.reader,daemon=True).start(); self.root.after(1000,self.tick)
-
-    def reader(self):
-        for line in self.proc.stdout: self.events.put(('line',clean(line)))
-        self.events.put(('done',self.proc.wait()))
+        self.proc=process.start(args, cwd=ROOT)
+        threading.Thread(target=process.read, args=(self.proc, self.events, clean), daemon=True).start(); self.root.after(1000,self.tick)
 
     def phase_action(self,event):
         if self.tree.identify_region(event.x,event.y)!='cell' or self.tree.identify_column(event.x)!='#3':
@@ -1503,29 +1395,17 @@ class Cyberpm:
         self.status.set('Interrompendo…')
         self.stop_btn.configure(state='disabled')
         self.progress_text.set('Interrompendo processos…')
-        proc=self.proc
-        # O grupo de processos é independente do PID líder, que pode já ter saído.
-        threading.Thread(target=self._force_stop,args=(proc,proc.pid),daemon=True).start()
-
-    def _force_stop(self,proc,pgid):
-        try: os.killpg(pgid,signal.SIGTERM)
-        except (ProcessLookupError,PermissionError): pass
-        try: proc.wait(timeout=1.5)
-        except subprocess.TimeoutExpired: pass
-        # Filhos podem continuar com stdout aberto mesmo após o shell encerrar.
-        try: os.killpg(pgid,signal.SIGKILL)
-        except (ProcessLookupError,PermissionError): pass
-        try: proc.wait(timeout=1.5)
-        except subprocess.TimeoutExpired:
-            try: proc.kill()
-            except ProcessLookupError: pass
-        # O leitor poderá receber EOF; fallback caso algum filho retenha o pipe.
-        self.events.put(('stopped_fallback',proc))
+        process.stop_in_background(self.proc, self.events)
 
     def poll(self):
         try:
             while True:
                 k,v=self.events.get_nowait()
+                if k in ('process_line', 'process_done'):
+                    proc, v = v
+                    if not self.running or proc is not self.proc:
+                        continue
+                    k = 'line' if k == 'process_line' else 'done'
                 if k=='line':
                     try: self.on_line(v)
                     except Exception as exc:
@@ -1549,8 +1429,6 @@ class Cyberpm:
                     finally:
                         self.notify_finished('Teste de senhas encerrado',
                             'Interrompido pelo usuário.' if self.brute_stop else (v or 'Tentativas encerradas. Consulte o log.'))
-                elif k=='stopped_fallback' and self.running and self.proc is v:
-                    self.on_done(v.poll() if v.poll() is not None else -15)
         except queue.Empty: pass
         except Exception as exc:
             self.append_log(f'[AVISO] Evento da interface falhou: {exc}\n')
@@ -1596,18 +1474,16 @@ class Cyberpm:
         view.see('end')
 
     def toggle_log_pause(self):
-        pending = self.paused_log_lines
-        if pending is None:
-            self.paused_log_lines = []
+        if self.log_model.paused:
+            self.log_pause_label.set('⏸')
+            self.render_log_lines(self.log_model.resume())
+        else:
+            self.log_model.paused = True
             self.log_pause_label.set('▶')
-            return
-        self.paused_log_lines = None
-        self.log_pause_label.set('⏸')
-        self.render_log_lines(pending)
 
     def clear_log(self):
-        if getattr(self, 'paused_log_lines', None) is not None:
-            self.paused_log_lines.clear()
+        if hasattr(self, 'log_model'):
+            self.log_model.pending.clear()
         self.log.delete('1.0', 'end')
         self.update_terminal_log()
 
@@ -1622,22 +1498,28 @@ class Cyberpm:
         else:
             for line, tag in lines:
                 view.insert('end', line, tag)
+            self.trim_log(view)
         view.configure(state='disabled')
         if follow:
             view.see('end')
 
     def append_log(self, text, tag=None):
-        lines = [(line, tag or log_tag(line)) for line in text.splitlines(keepends=True)]
-        if self.paused_log_lines is not None:
-            self.paused_log_lines.extend(lines)
-            return
-        self.render_log_lines(lines)
+        self.render_log_lines(self.log_model.submit(text, tag))
 
     def render_log_lines(self, lines):
+        if not lines:
+            return
         for line, line_tag in lines:
             self.log.insert('end', line, line_tag)
+        self.trim_log(self.log)
         self.log.see('end')
         self.update_terminal_log(lines)
+
+    @staticmethod
+    def trim_log(widget):
+        excess = int(widget.index('end-1c').split('.')[0]) - MAX_LINHAS - 1
+        if excess > 0:
+            widget.delete('1.0', f'{excess + 1}.0')
 
     def open_local_analysis(self):
         from local_analysis import LocalAnalysisWindow
@@ -1740,55 +1622,11 @@ class Cyberpm:
         return processed,summary
 
     def on_line(self,l):
-        if l.startswith('EVENT|'):
-            parts=l.split('|',2)
-            if len(parts)<3: return
-            kind,value=parts[1:]
-            if kind=='OUTPUT':
-                self.output_dir=value; self.out_label.set('Saída: '+value)
-                self.save_prefs()
-            elif kind=='TOTAL':
-                if not value.strip().isdigit(): return
-                self.total_phases=int(value); self.progress.configure(maximum=max(self.total_phases,1))
-                _,summary=self.phase_progress_summary()
-                self.progress_text.set(summary)
-            elif kind=='START':
-                if not value.strip().isdigit(): return
-                n=int(value); self.current_phase=n
-                _,summary=self.phase_progress_summary()
-                self.progress_text.set(f'Fase {n} em execução | {summary}')
-                if n in self.phase_rows:
-                    self.tree.set(self.phase_rows[n],'s','Executando…'); self.tree.see(self.phase_rows[n])
-            elif kind=='STATUS':
-                fields=value.split('|')
-                if len(fields)==2 and all(field.isdigit() for field in fields):
-                    self.phase_codes[int(fields[0])]=int(fields[1])
-            elif kind=='SKIPPED':
-                if value.strip().isdigit():
-                    if not hasattr(self,'skipped_by_user'): self.skipped_by_user=set()
-                    self.skipped_by_user.add(int(value))
-            elif kind=='END':
-                if not value.strip().isdigit():
-                    self.append_log(f'[AVISO] END inválido ignorado: {value}\n')
-                    return
-                n=int(value); self.finished_phases.add(n); self.current_phase=None
-                if n==2: self.refresh_ports()
-                if n in (1,7): self.sync_findings(inventory=True)
-                if n in (6,27): self.secrets_refresh()
-                code=self.phase_codes.get(n)
-                if n in self.phase_rows: self.tree.set(self.phase_rows[n],'s','Pulada pelo usuário' if n in getattr(self,'skipped_by_user',set()) else 'Executada' if code==0 else 'Parcial — tempo limite' if self.phase_timed_out(n) else 'Não executada' if code==3 else 'Parcial — crt.sh' if n==1 and code==4 else 'Sem status' if code is None else f'Falha/parcial ({code})')
-                processed,summary=self.phase_progress_summary()
-                self.progress['value']=processed
-                self.progress_text.set(summary)
-            elif kind=='FINISH':
-                if value.strip() in ('0','1'): self.scan_finished=True
-            elif kind=='JS_PROGRESS':
-                _,summary=self.phase_progress_summary()
-                self.progress_text.set(f'Fase 6 — JavaScript {value} | {summary}')
-            elif kind=='FINDING':
-                self.alert_count.set(str(int(self.alert_count.get())+1))
-                self.sync_findings()
+        event = ui_events.parse(l)
+        if event.kind != 'LINE':
+            getattr(self, f'_ev_{event.kind.lower()}')(event.value)
             return
+        l = event.value
         self.append_log(l+'\n',log_tag(l))
         if self.current_phase in self.phase_messages:
             messages=self.phase_messages[self.current_phase]
@@ -1796,12 +1634,65 @@ class Cyberpm:
         if FIND_RE.search(l): self.alert_banner.set(l.strip()[:300])
         self.sync_findings()
 
+    def _ev_output(self, value):
+        self.output_dir=value; self.out_label.set('Saída: '+value)
+        self.save_prefs()
+
+    def _ev_total(self, value):
+        if not value.strip().isdigit(): return
+        self.total_phases=int(value); self.progress.configure(maximum=max(self.total_phases,1))
+        _,summary=self.phase_progress_summary()
+        self.progress_text.set(summary)
+
+    def _ev_start(self, value):
+        if not value.strip().isdigit(): return
+        n=int(value); self.current_phase=n
+        _,summary=self.phase_progress_summary()
+        self.progress_text.set(f'Fase {n} em execução | {summary}')
+        if n in self.phase_rows:
+            self.tree.set(self.phase_rows[n],'s','Executando…'); self.tree.see(self.phase_rows[n])
+
+    def _ev_status(self, value):
+        fields=value.split('|')
+        if len(fields)==2 and all(field.isdigit() for field in fields):
+            self.phase_codes[int(fields[0])]=int(fields[1])
+
+    def _ev_skipped(self, value):
+        if value.strip().isdigit():
+            if not hasattr(self,'skipped_by_user'): self.skipped_by_user=set()
+            self.skipped_by_user.add(int(value))
+
+    def _ev_end(self, value):
+        if not value.strip().isdigit():
+            self.append_log(f'[AVISO] END inválido ignorado: {value}\n')
+            return
+        n=int(value); self.finished_phases.add(n); self.current_phase=None
+        if n==2: self.refresh_ports()
+        if n in (1,7): self.sync_findings(inventory=True)
+        if n in (6,27): self.secrets_refresh()
+        code=self.phase_codes.get(n)
+        if n in self.phase_rows: self.tree.set(self.phase_rows[n],'s','Pulada pelo usuário' if n in getattr(self,'skipped_by_user',set()) else 'Executada' if code==0 else 'Parcial — tempo limite' if self.phase_timed_out(n) else 'Não executada' if code==3 else 'Parcial — crt.sh' if n==1 and code==4 else 'Sem status' if code is None else f'Falha/parcial ({code})')
+        processed,summary=self.phase_progress_summary()
+        self.progress['value']=processed
+        self.progress_text.set(summary)
+
+    def _ev_finish(self, value):
+        if value.strip() in ('0','1'): self.scan_finished=True
+
+    def _ev_js_progress(self, value):
+        _,summary=self.phase_progress_summary()
+        self.progress_text.set(f'Fase 6 — JavaScript {value} | {summary}')
+
+    def _ev_finding(self, value):
+        self.alert_count.set(str(int(self.alert_count.get())+1))
+        self.sync_findings()
+
     def on_done(self,code):
         if not self.running: return
         self.running=False; self.start_btn.configure(state='normal'); self.stop_btn.configure(state='disabled')
         self.refresh_ports()
         stopped=self.stop_requested
-        if stopped and self.output_dir:
+        if stopped and getattr(self, 'output_dir', None):
             try:
                 (Path(self.output_dir)/'interrupcao.json').write_text(json.dumps({
                     'fase':getattr(self,'interrupted_phase',None),
@@ -2098,7 +1989,8 @@ dl{margin:12px 0}dt{font-weight:700}dd{margin:2px 0 12px}
                     raise RuntimeError('API do Telegram não confirmou o envio')
                 self.events.put(('line','[TG] Relatório HTML enviado com sucesso.'))
             except Exception as exc:
-                self.events.put(('line',f'[TG] Falha ao enviar relatório HTML: {exc}'))
+                detail=str(exc).replace(token, '[token oculto]')
+                self.events.put(('line',f'[TG] Falha ao enviar relatório HTML: {detail}. Relatório salvo em {path}'))
         threading.Thread(target=worker,daemon=True).start()
 
     def _launch_report(self, dest):
@@ -2414,19 +2306,14 @@ dl{margin:12px 0}dt{font-weight:700}dd{margin:2px 0 12px}
         t,c=self.tg_token.get(),self.tg_chat.get()
         if not t or not c: return messagebox.showinfo('Telegram','Informe token e chat id.')
         def w():
-            try:
-                import urllib.request as u, urllib.parse as up
-                d=up.urlencode({'chat_id':c,'text':'Cyberpm v'+APP_VERSION+' — teste Telegram ✓'}).encode()
-                u.urlopen(f'https://api.telegram.org/bot{t}/sendMessage',d,timeout=10)
-                self.events.put(('line','[TG] enviado ✓'))
-            except Exception as e: self.events.put(('line',f'[TG] erro: {e}'))
+            ok, reason = telegram_client.enviar(t, c, 'Cyberpm v'+APP_VERSION+' — teste Telegram ✓')
+            self.events.put(('line', '[TG] enviado ✓' if ok else f'[TG] erro: {reason}'))
         threading.Thread(target=w,daemon=True).start()
 
     def close(self):
         self.brute_stop=True
         if self.proc:
-            try: os.killpg(os.getpgid(self.proc.pid),signal.SIGINT)
-            except Exception: pass
+            process.interrupt(self.proc)
         self.root.destroy()
 
 if __name__=='__main__':

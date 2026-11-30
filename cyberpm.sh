@@ -2,13 +2,15 @@
 # Auditoria autorizada: fases ordenadas, evidências e ferramentas opcionais.
 set -uo pipefail
 
-VERSION="10.0"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 AUDIT_HELPER="$SCRIPT_DIR/audit_helpers.py"
-[[ ! -f "$SCRIPT_DIR/VERSION" ]] || VERSION=$(cat "$SCRIPT_DIR/VERSION")
+if [[ ${BASH_SOURCE[0]} == /dev/fd/* ]]; then SCRIPT_DIR="$PWD"; fi
+[[ -r "$SCRIPT_DIR/VERSION" ]] || { printf '[x] VERSION ausente em %s\n' "$SCRIPT_DIR" >&2; exit 78; }
+VERSION=$(tr -d '[:space:]' < "$SCRIPT_DIR/VERSION")
+SCOPE_FILE="${SCOPE_FILE:-}"
 export PATH="$HOME/.local/bin:$PATH"
 TARGET="${1:-}"
-OUTROOT="${PWD}/cyberpm-out"
+OUTROOT="${CYBERPM_OUT:-${XDG_DATA_HOME:-$HOME/.local/share}/cyberpm/out}"
 MODE="completo"
 JS_MAX="${JS_MAX:-60}"
 MAXRERUN="${MAXRERUN:-3}"
@@ -65,7 +67,7 @@ PHASE_PURPOSES=(
   'Analisa scripts no escopo, bibliotecas e padrões que merecem revisão.'
   'Inventaria rotas de API e registra respostas GET e OPTIONS.'
   'Reúne nomes de parâmetros observados nas URLs e respostas.'
-  'Registra respostas de caminhos conhecidos que podem expor informações.'
+  'Registra respostas de caminhos conhecidos que podem expor informações. Para analisar capturas locais, use cyberpm revisar-exposicao.'
   'Inventaria aliases DNS para revisão.'
   'Identifica possíveis páginas de login nas evidências coletadas.'
   'Registra cabeçalhos de privacidade da URL base.'
@@ -168,16 +170,29 @@ bounded_tool(){ # segundos prefixo comando argumentos...
 
 tg(){
   [[ -n "$TELEGRAM_TOKEN" && -n "$TELEGRAM_CHAT" ]] || return 0
-  curl -s -m 10 "https://api.telegram.org/bot${TELEGRAM_TOKEN}/sendMessage" \
-    -d chat_id="${TELEGRAM_CHAT}" -d parse_mode=Markdown \
-    -d text="$1" >/dev/null 2>&1 || true
+  local message="$1" code attempt
+  if (( ${#message} > 3800 )); then message="${message:0:3799}…"; fi
+  for attempt in 1 2 3; do
+    code=$(curl -sS -m 15 -o /dev/null -w '%{http_code}' \
+      --data-urlencode "chat_id=$TELEGRAM_CHAT" \
+      --data-urlencode 'disable_web_page_preview=true' \
+      --data-urlencode "text=$message" \
+      "https://api.telegram.org/bot${TELEGRAM_TOKEN}/sendMessage" 2>/dev/null) || code=000
+    case "$code" in
+      200) return 0;;
+      000|429|5??) (( attempt == 3 )) || sleep "$((attempt * 2))";;
+      *) break;;
+    esac
+  done
+  warn 'Telegram: mensagem não entregue'
 }
 
 usage(){
   cat <<EOF
 cyberpm.sh v$VERSION — uso: ./cyberpm.sh <alvo> [opções]
+      --scope FILE    restringir alvos a domínios deste arquivo
       --phase-plan   listar fases, ferramentas e objetivos sem executar a auditoria
-  -o, --out DIR        pasta de saída (default: ./cyberpm-out)
+  -o, --out DIR        pasta de saída (padrão: CYBERPM_OUT ou diretório de dados XDG)
   -m, --mode M         rapido | completo | profundo
       --js-max N       máx. de arquivos .js a baixar (default 60)
       --threads N      paralelismo (default 10)
@@ -199,29 +214,32 @@ EOF
 # ── registro de achados + árvore ─────────────────────────────────────────────
 tree_rebuild(){
   [[ -s "$FIND_FILE" ]] || { : > "$TREE_FILE"; return 0; }
-  : > "$TREE_FILE"
-  local a
-  while IFS= read -r a; do
-    [[ -z "$a" ]] && continue
-    printf '%s\n' "$a" >> "$TREE_FILE"
-    local total n=0
-    total=$(awk -F'\t' -v a="$a" '$2==a{c++} END{print c+0}' "$FIND_FILE")
-    while IFS=$'\t' read -r sev _ cat msg evid; do
-      n=$((n+1))
-      local br="├─"; [[ $n -eq $total ]] && br="└─"
-      printf '  %s [%s] %s — %s\n' "$br" "$sev" "$cat" "$msg" >> "$TREE_FILE"
-      [[ -n "$evid" ]] && printf '  %s   └─ evidência: %s\n' \
-        "$([[ $n -eq $total ]] && echo ' ' || echo '│')" "$evid" >> "$TREE_FILE"
-    done < <(awk -F'\t' -v a="$a" '$2==a' "$FIND_FILE")
-  done < <(cut -f2 "$FIND_FILE" | sort -u)
+  awk -F'\t' '
+    NR == FNR { if ($2 != "") total[$2]++; next }
+    $2 != "" {
+      if (!seen[$2]++) print $2
+      last = seen[$2] == total[$2]
+      printf "  %s [%s] %s — %s\n", (last ? "└─" : "├─"), $1, $3, $4
+      if ($5 != "") printf "  %s   └─ evidência: %s\n", (last ? " " : "│"), $5
+    }
+  ' "$FIND_FILE" <(LC_ALL=C sort -s -t $'\t' -k2,2 "$FIND_FILE") > "$TREE_FILE"
+}
+
+tsv_field(){
+  local field="$1"
+  field=${field//$'\t'/ }
+  field=${field//$'\n'/ }
+  field=${field//$'\r'/ }
+  printf '%s' "$field"
 }
 
 register_finding(){ # sev cat msg [evid]
   local sev="$1" cat="$2" msg="$3" evid="${4:-}"
-  printf '%s\t%s\t%s\t%s\t%s\n' "$sev" "${CUR_ASSET:-$HOST}" "$cat" "$msg" "$evid" >> "$FIND_FILE"
+  printf '%s\t%s\t%s\t%s\t%s\n' "$(tsv_field "$sev")" "$(tsv_field "${CUR_ASSET:-$HOST}")" \
+    "$(tsv_field "$cat")" "$(tsv_field "$msg")" "$(tsv_field "$evid")" >> "$FIND_FILE"
   printf "EVENT|FINDING|%s\n" "$sev"
   warn "[ACHADO $sev] $msg"
-  tg "🔎 *[$sev]* ${CUR_ASSET:-$HOST}
+  tg "🔎 [$sev] ${CUR_ASSET:-$HOST}
 $cat: $msg"
   tree_rebuild
 }
@@ -249,13 +267,25 @@ legacy_retrigger_of(){
 # Identificadores públicos 1..29, implementação e diretórios legados preservados.
 LEGACY_BY_NEW=(0 1 2 3 4 8 29 6 7 5 21 17 16 24 26 9 10 11 12 13 14 15 22 23 25 27 28 18 19 20)
 declare -A NEW_BY_LEGACY=()
-for i in $(seq 1 29); do NEW_BY_LEGACY[${LEGACY_BY_NEW[$i]}]=$i; done
+for ((i=1; i<=29; i++)); do
+  legacy=${LEGACY_BY_NEW[i]:-}
+  if [[ ! "$legacy" =~ ^([1-9]|[12][0-9])$ ]]; then
+    erro "implementação inválida para a fase $i" >&2
+    exit 78
+  fi
+  if [[ -n "${NEW_BY_LEGACY[$legacy]:-}" ]]; then
+    erro "mapeamento de fases duplicado: implementação $legacy usada pelos IDs ${NEW_BY_LEGACY[$legacy]} e $i" >&2
+    exit 78
+  fi
+  NEW_BY_LEGACY[$legacy]=$i
+done
+unset i legacy
 retrigger_of(){
   local original=${LEGACY_BY_NEW[$1]} dep
   for dep in $(legacy_retrigger_of "$original"); do echo "${NEW_BY_LEGACY[$dep]}"; done
 }
 
-gurl(){ curl -sk -m "${1:-12}" -L "${HDRS[@]}" "$2"; }
+gurl(){ curl -s -m "${1:-12}" -L --max-redirs 5 "${HDRS[@]}" -- "$2"; }
 
 # ═════════════════════════════ FASE 1 · RECON ═══════════════════════════════
 phase_1(){
@@ -429,38 +459,47 @@ if rdap:
         if 'registrant' in roles:
             for card in entity.get('vcardArray',[None,[]])[1]:
                 if len(card)>3 and card[0] in ('org','fn') and isinstance(card[3],str): fields.setdefault('Titular / organização',card[3])
-for kind in ('A','AAAA','MX','NS','TXT','SOA'):
-    try:
-        result=subprocess.run(['dig','+short',host,kind],capture_output=True,text=True,timeout=8)
-        values=[x.strip() for x in result.stdout.splitlines() if x.strip()]
-        if values: fields['DNS '+kind]='; '.join(values[:12])[:700]
-    except (OSError,subprocess.TimeoutExpired): pass
-# Inventário DNS complementar: somente consultas públicas, sem transferência de zona.
 import ipaddress
 extra={}
 def query_dns(name,kind,limit=12):
     try:
-        result=subprocess.run(['dig','+time=3','+tries=1','+short',name,kind],capture_output=True,text=True,timeout=6)
-        return [v.strip() for v in result.stdout.splitlines() if v.strip()][:limit]
+        result=subprocess.run(
+            ['dig','+time=3','+tries=1','+noall','+answer',name,kind],
+            capture_output=True,text=True,timeout=6)
+        if result.returncode:
+            return []
     except (OSError,subprocess.TimeoutExpired):
         return []
-for kind in ('CNAME','CAA','DS','DNSKEY','HTTPS','TLSA'):
-    values=query_dns(root,kind)
+    values=[]
+    for line in result.stdout.splitlines():
+        parts=line.split(maxsplit=4)
+        if len(parts)==5 and parts[2]=='IN' and parts[3]==kind:
+            values.append(parts[4])
+    return values[:limit]
+addresses={}
+for kind in ('A','AAAA','CNAME','HTTPS'):
+    values=query_dns(host,kind)
     if values: extra['DNS '+kind]='; '.join(values)[:800]
+    if kind in ('A','AAAA'): addresses[kind]=values
+for kind in ('MX','NS','TXT','SOA','CAA','DS','DNSKEY'):
+    values=query_dns(root,kind,30 if kind=='TXT' else 12)
+    if values: extra['DNS '+kind]='; '.join(values[:12])[:800]
+    if kind=='TXT': txt_records=values
+    if kind=='SOA': soa=values
+values=query_dns('_443._tcp.'+host,'TLSA')
+if values: extra['DNS TLSA']='; '.join(values)[:800]
 for prefix,label,version in (('_dmarc.','DMARC','dmarc1'),('_mta-sts.','MTA-STS','stsv1'),('_smtp._tls.','TLS-RPT','tlsrptv1')):
     values=[value for value in query_dns(prefix+root,'TXT')
             if re.match(r'^"v='+version+r'(?:[;\s"]|$)',value,re.I)]
     if values: extra[label]='; '.join(values)[:800]
-txt_records=query_dns(root,'TXT',30)
 spf=[v for v in txt_records if 'v=spf1' in v.lower()]
 if spf: extra['SPF']='; '.join(spf)[:800]
-soa=query_dns(root,'SOA')
 if soa:
     extra['SOA primário']=soa[0].split()[0]
     extra['SOA responsável']=soa[0].split()[1] if len(soa[0].split())>1 else 'Não divulgado'
 ips=[]
 for kind in ('A','AAAA'):
-    for value in query_dns(host,kind):
+    for value in addresses[kind]:
         try:
             ip=ipaddress.ip_address(value)
             if ip.is_global and value not in ips: ips.append(value)
@@ -476,7 +515,7 @@ for ip in ips[:2]:
         extra['Rede '+ip]='RDAP de IP indisponível'
 fields.update(extra)
 (folder/'dns_avancado.json').write_text(json.dumps(extra,ensure_ascii=False,indent=2),encoding='utf-8')
-lines=['INFORMAÇÕES DO DOMÍNIO','Alvo: '+host,'Domínio consultado: '+root,'']
+lines=['INFORMAÇÕES DO DOMÍNIO','Alvo: '+host,'Domínio consultado: '+root,'DNS do alvo: A, AAAA, CNAME e HTTPS. TLSA: porta TCP 443 do alvo.','DNS do domínio registrado: MX, NS, TXT, SOA, CAA, DS e DNSKEY.','']
 for label in ('Nome do titular','Titular / organização','Organização','E-mail cadastrado','E-mail administrativo','E-mail técnico','Telefone cadastrado','Contato de abuso','Contato da registradora','Registradora','País','Criação','Atualização','Expiração','Situação','Nameservers','DNS A','DNS AAAA','DNS MX','DNS NS','DNS TXT','DNS SOA','DNS CNAME','DNS CAA','DNS DS','DNS DNSKEY','DNS HTTPS','DNS TLSA','SPF','DMARC','MTA-STS','TLS-RPT','SOA primário','SOA responsável','IPs públicos',*[k for k in fields if k.startswith('Rede ')],'RDAP'):
     lines.append(label+': '+fields.get(label,'Não divulgado / não encontrado'))
 (folder/'dominio_resumo.txt').write_text('\n'.join(lines)+'\n',encoding='utf-8')
@@ -931,8 +970,8 @@ phase_10(){
   bounded_tool "$cve_budget" "$f/cve" python3 "$SCRIPT_DIR/cve_inventory.py" --out "$OUT" --allow-partial || cve_rc=$?
   if ((cve_rc == 124 || cve_rc == 137)); then
     printf 'CVEs: coleta interrompida por tempo limite; resultado inconclusivo. Consulte cve.exec.txt e cve.stderr.\n' > "$f/resumo.txt"
+    warn "CVEs: coleta interrompida por tempo limite; consulte 10_cves/resumo.txt."
   fi
-  while IFS= read -r item; do info "$item"; done < "$f/resumo.txt"
   local n id; n=$(wc -l <"$f/ids.txt" 2>/dev/null || echo 0)
   if [[ "$n" -gt 0 ]]; then
     info "CVEs: $n identificadores únicos citados nas ferramentas; aplicabilidade e exploração não confirmadas"
@@ -941,8 +980,6 @@ phase_10(){
       info "CVE: $id · referência: https://www.cve.org/CVERecord?id=$id · fontes em $f/cves.txt"
     done < "$f/ids.txt"
     info "CVEs: o arquivo cves.txt mantém os identificadores e arquivos de origem. Correção depende da aplicabilidade e do aviso oficial do fornecedor; não executar PoC apenas pela citação."
-  else
-    info "CVEs: nenhuma referência encontrada nas saídas disponíveis"
   fi
   ((vulnx_rc == 0)) || { warn "Vulnx parcial/falhou (código $vulnx_rc); revisar vulnx.exec.txt, vulnx.stderr e vulnx.stdout"; return 1; }
   ((cve_rc == 0)) || return "$cve_rc"
@@ -1534,7 +1571,7 @@ connection_preflight(){
   local f="${1:-$OUT/00_conexao}" rc=0 health_rc=0
   mkdir -p "$f"
   info "Verificando disponibilidade HTTP/TLS (maximo 25s)..."
-  bounded_tool 28 "$f/curl" curl -sSk --max-filesize 2000000 --connect-timeout 15 --max-time 25 "${HDRS[@]}" -o /dev/null -w $'%{http_code}\n%{remote_ip}\n%{time_namelookup}\n%{time_connect}\n%{time_appconnect}\n%{time_starttransfer}\n' "$BASE" || rc=$?
+  bounded_tool 28 "$f/curl" curl -sS --max-filesize 2000000 --connect-timeout 15 --max-time 25 "${HDRS[@]}" -o /dev/null -w $'%{http_code}\n%{remote_ip}\n%{time_namelookup}\n%{time_connect}\n%{time_appconnect}\n%{time_starttransfer}\n' "$BASE" || rc=$?
   python3 "$SCRIPT_DIR/connection_health.py" --base "$BASE" --metrics "$f/curl.stdout" --exit-code "$rc" --out "$f/estado.json" || health_rc=$?
   if ((health_rc != 0)); then
     warn "Sem resposta HTTP: fases web serão marcadas como não executadas. Reconhecimento e portas continuam independentes."
@@ -1622,15 +1659,38 @@ run_phase_controlled(){
   return "$rc"
 }
 
+scope_allows(){
+  [[ -z "$SCOPE_FILE" ]] && return 0
+  [[ -f "$SCOPE_FILE" && -r "$SCOPE_FILE" ]] || {
+    erro "escopo ilegível: $SCOPE_FILE" >&2
+    return 1
+  }
+  local host="${1,,}" line
+  host=${host%.}
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    line=${line%%#*}
+    read -r line <<< "$line"
+    line=${line,,}
+    line=${line%.}
+    [[ -n "$line" && ( "$host" == "$line" || "$host" == *".$line" ) ]] && return 0
+  done < "$SCOPE_FILE"
+  return 1
+}
+
+
 run_target(){
   have python3 && have timeout && [[ -f "$AUDIT_HELPER" ]] || { erro "Requisitos: python3, timeout e audit_helpers.py na pasta do projeto"; return 1; }
   BASE="$TARGET"; [[ "$BASE" == http* ]] || BASE="https://$BASE"
   HOST=$(python3 "$AUDIT_HELPER" target "$BASE") || { erro "Alvo inválido"; return 1; }
+  if ! scope_allows "$HOST"; then
+    erro "alvo $HOST fora do escopo de $SCOPE_FILE" >&2
+    return 2
+  fi
   ROOT=$(python3 "$AUDIT_HELPER" origin "$BASE") || return 1
   SCHEME="${BASE%%://*}"
   CUR_ASSET="$HOST"
   OUT="$OUTROOT/${HOST}_$(date -u +%Y%m%dT%H%M%SZ)_$$"
-  mkdir -p "$OUT/controle"
+  mkdir -p "$OUT/controle" || return 1
   FIND_FILE="$OUT/achados.tsv"; : > "$FIND_FILE"
   TREE_FILE="$OUT/arvore.txt"; : > "$TREE_FILE"
   printf 'Ferramenta\tCodigo\tEvidencia\n' > "$OUT/ferramentas.tsv"
@@ -1744,7 +1804,7 @@ run_target(){
   printf 'EVENT|FINISH|%s\n' "$final_code"
   hdr "FIM · achados: $(wc -l <"$FIND_FILE" 2>/dev/null || echo 0) · árvore: $TREE_FILE"
   info "Fases não executadas: $skipped_phases. Fases com erro/resultado parcial: $failed_phases; fases sem erro podem conter apenas inventário ou testes não executados (consulte o log)"
-  tg "Fim em *$HOST*. Achados: $(wc -l <"$FIND_FILE" 2>/dev/null || echo 0). Fases com erro/parcial: $failed_phases"
+  tg "Fim em $HOST. Achados: $(wc -l <"$FIND_FILE" 2>/dev/null || echo 0). Fases com erro/parcial: $failed_phases"
   return "$final_code"
 }
 
@@ -1760,6 +1820,9 @@ fi
 while [[ $# -gt 0 ]]; do
   case "$1" in
     -h|--help) usage; exit 0;;
+    --scope)
+      [[ -n "${2:-}" && "$2" != -* ]] || { erro "--scope exige um arquivo" >&2; exit 2; }
+      SCOPE_FILE="$2"; shift 2;;
     -o|--out) OUTROOT="$2"; shift 2;;
     -m|--mode) MODE="$2"; shift 2;;
     --js-max) JS_MAX="$2"; shift 2;;

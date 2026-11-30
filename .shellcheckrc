@@ -1,0 +1,4 @@
+shell=bash
+severity=warning
+external-sources=true
+disable=SC2068,SC2145,SC2317

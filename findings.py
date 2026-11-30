@@ -16,6 +16,9 @@ VERSION = '1.0.0'
 
 # classe -> (nome legivel, CWE, OWASP 2021, CVSS base, severidade base)
 CLASS_META = {
+    'rce':           ('Execução remota de comando', 'CWE-78', 'A03:2021', 9.8, 'critico'),
+    'log4shell':     ('Log4Shell (JNDI)', 'CWE-502', 'A08:2021', 10.0, 'critico'),
+    'lfi_rce':       ('LFI para RCE', 'CWE-94', 'A03:2021', 9.0, 'critico'),
     'sqli':          ('SQL Injection',              'CWE-89',  'A03:2021', 8.2, 'alto'),
     'xss':           ('Cross-Site Scripting',       'CWE-79',  'A03:2021', 6.1, 'medio'),
     'open_redirect': ('Open Redirect',              'CWE-601', 'A01:2021', 4.3, 'baixo'),
@@ -36,6 +39,9 @@ VERDICT_RANK = {'confirmado': 4, 'provavel': 3, 'possivel': 2, 'refletido': 2,
                 'nao_reproduzido': 1, 'inconclusivo': 0}
 
 _ALIASES = {
+    'cmdi': 'rce', 'command_injection': 'rce', 'os_command_injection': 'rce',
+    'command_execution': 'rce', 'log4j': 'log4shell', 'jndi': 'log4shell',
+    'lfi_to_rce': 'lfi_rce',
     'sql': 'sqli', 'sql_injection': 'sqli', 'sqlinjection': 'sqli', 'injection_sql': 'sqli',
     'cross_site_scripting': 'xss', 'reflected_xss': 'xss', 'dom_xss': 'xss',
     'redirect': 'open_redirect', 'openredirect': 'open_redirect', 'unvalidated_redirect': 'open_redirect',

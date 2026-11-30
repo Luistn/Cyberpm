@@ -2,12 +2,12 @@
   <img src="docs/images/banner.svg" alt="Cyberpm" width="100%">
 </p>
 
-# Cyberpm — 1.7.36
+# Cyberpm
 
 **Ferramenta de apoio à auditoria de segurança de aplicações web para Kali Linux**, com interface gráfica, execução pelo terminal, reconhecimento de domínios, inventário técnico, acompanhamento das fases, relatórios HTML e integração opcional com Telegram.
 
 **Repositório oficial:** https://github.com/Luistn/Cyberpm
-**Versão do programa:** 1.7.36 · **Release técnica:** v1.7.36
+**Versão:** consulte o arquivo [VERSION](VERSION).
 
 > **Uso autorizado:** execute verificações ativas somente em sistemas próprios ou com autorização expressa. URLs de terceiros identificadas durante a coleta, como CDNs e redes sociais, não passam automaticamente a integrar o escopo autorizado. Um alerta automatizado não comprova, por si só, uma vulnerabilidade.
 
@@ -43,7 +43,7 @@ O fluxo dedicado cobre reconhecimento, portas e tecnologias, conteúdo/crawl, Ja
 
 Use **Achados** e **Relatório** para revisar evidências e recomendações. Testes de lógica de negócio, IDOR entre duas contas, race conditions e fluxos autenticados exigem revisão manual com contas de teste autorizadas. O fluxo não aplica automaticamente payloads de exploração nem envia relatórios ao programa. Respeite exclusões, limites de requisições e requisitos de identificação publicados pelo programa.
 
-**Novidades da versao 1.10:** Shodan com consulta de IP e pesquisa por pais, estado e cidade; botao Brute force com validacao de uma senha; selecao de wordlist e aplicacao de opcoes mantem as janelas abertas. Pesquisa Shodan requer chave API e acesso compativel com a conta.
+**Novidades da 1.7.x:** Shodan com consulta de IP e pesquisa por pais, estado e cidade; botao Brute force com validacao de uma senha; selecao de wordlist e aplicacao de opcoes mantem as janelas abertas. Pesquisa Shodan requer chave API e acesso compativel com a conta.
 
 **Limitações:** nem todas as fases se aplicam a todos os sites. Algumas dependem de ferramentas externas não instaladas pelos requisitos básicos. Informações de titulares e contatos podem estar ocultas por privacidade. Resultados precisam ser revisados manualmente.
 
@@ -317,6 +317,12 @@ Os testes usam servidor HTTP local e dados fictícios; não varrem sistemas exte
 
 ## Documentação
 
+- [Política de segurança](SECURITY.md)
+- [Como contribuir](CONTRIBUTING.md)
+- O orquestrador usa `$CYBERPM_OUT`, ou `${XDG_DATA_HOME:-$HOME/.local/share}/cyberpm/out` por padrão. `--out DIR` define outro diretório.
+- Use `cyberpm.sh exemplo.test --scope escopo.txt` para validar o domínio de entrada contra os domínios e subdomínios do arquivo. Essa opção valida cada alvo de entrada. As ferramentas de coleta podem consultar serviços externos.
+- O verificador também aceita `--scope FILE`. Um arquivo vazio bloqueia todos os alvos. Os códigos de saída são `0` para conclusão, `2` para configuração inválida (inclusive entradas acima de 8 MiB) e `3` quando a política `--fail-on` encontra um resultado correspondente.
+
 - [Tutorial de configuração do Telegram](docs/TELEGRAM.md)
 - [Como capturar imagens reais da interface](docs/CAPTURAS.md)
 - [Guia de publicação no GitHub](docs/PUBLICAR_NO_GITHUB.md)
@@ -389,6 +395,14 @@ Ao revisar portas, o log mostra um resumo interpretado, também salvo em `02_por
 ### Organização das fases
 
 Os IDs públicos 1–29 permanecem estáveis. As funções e pastas internas usam numeração histórica, traduzida por LEGACY_BY_NEW: por exemplo, a fase pública 12 usa phase_16 e 16_privacidade. Essa diferença não muda a ordem de execução.
+
+| Onde fica | Novidade |
+| --- | --- |
+| Configuração da auditoria | `--scope` valida os alvos de entrada de todas as fases. A configuração da saída vale para a execução inteira. |
+| Fase 7 · Descoberta de API | Inventário de rotas e respostas da API. A fase 13 registra os métodos declarados pela URL base. |
+| Fase 9 · Exposição de informações | `cyberpm revisar-exposicao --input capturas.json --out relatorio/superficies` revisa capturas HTTP locais. O JSON de entrada é uma lista de objetos com `url`, `status` e `body`. A revisão grava JSON e TSV com observações informativas. |
+| Relatório | `cyberpm exportar-sarif /caminho/achados.tsv --target exemplo.test -o cyberpm.sarif` converte os achados de uma execução já salva. |
+
 
 - 1–4: reconhecimento, portas, tecnologias e coleta de URLs.
 - 5–8: código, JS, APIs e parâmetros; JS vem antes da análise de APIs.

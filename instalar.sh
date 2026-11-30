@@ -2,6 +2,10 @@
 set -euo pipefail
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 command -v python3 >/dev/null || { echo 'Python 3 não encontrado'; exit 1; }
+if ! python3 -c 'import tkinter' 2>/dev/null; then
+  printf '%s\n' 'python3-tk ausente. Instale com: sudo apt install -y python3-tk' >&2
+  exit 1
+fi
 command -v bash >/dev/null || { echo 'Bash não encontrado'; exit 1; }
 chmod +x "$DIR/cyberpm" "$DIR/cyberpm.sh"
 mkdir -p "$HOME/.local/bin"

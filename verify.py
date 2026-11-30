@@ -32,6 +32,8 @@ UA = 'Cyberpm-Verify/1.0 (auditoria autorizada)'
 PROBE = 'cyberpm-probe.invalid'
 SLEEP = 3
 MAXBODY = 262144
+MAX_INPUT = 8 * 1024 * 1024
+EXIT_OK, EXIT_CONFIG, EXIT_FINDING = 0, 2, 3
 
 
 # ----------------------------------------------------------------- transporte
@@ -529,7 +531,7 @@ def v_headers(c, f, ctx):
     if 'x-frame-options' not in r.headers and 'frame-ancestors' not in csp:
         faltando.append('X-Frame-Options/frame-ancestors')
     if not faltando:
-        return F.veredito('confirmado', 20, {'ausentes': []}, curl(url), 'todos os cabecalhos presentes')
+        return F.veredito('informativo', 30, {'ausentes': []}, curl(url), 'todos os cabecalhos presentes')
     conf = 45 + min(30, 5 * len(faltando))
     return F.veredito('possivel', conf, {'ausentes': faltando, 'status': r.status}, curl(url),
                       'cabecalhos ausentes: ' + ', '.join(faltando))
@@ -542,9 +544,35 @@ VERIFIERS = {
 }
 
 
+
 # ----------------------------------------------------------------- entrada
+def load_scope(path: str | None) -> set[str] | None:
+    if path is None:
+        return None
+    lines = Path(path).read_text(encoding='utf-8').splitlines()
+    domains = {line.partition('#')[0].strip().rstrip('.').lower() for line in lines}
+    return domains - {''}
+
+
+def scope_allows(url: str, domains: set[str] | None) -> bool:
+    if domains is None:
+        return True
+    try:
+        parsed = urlsplit(url)
+        host = (parsed.hostname or '').lower().rstrip('.')
+    except ValueError:
+        return False
+    return parsed.scheme in ('http', 'https') and bool(host) and any(
+        host == domain or host.endswith('.' + domain) for domain in domains
+    )
+
+
 def load_findings(path):
-    text = Path(path).read_text(encoding='utf-8', errors='replace').strip()
+    with Path(path).open('rb') as stream:
+        content = stream.read(MAX_INPUT + 1)
+    if len(content) > MAX_INPUT:
+        raise ValueError('entrada excede o limite de 8 MiB')
+    text = content.decode('utf-8', errors='replace').strip()
     if not text:
         return []
     if text[0] in '[{':
@@ -588,10 +616,11 @@ def main():
     parser = argparse.ArgumentParser(description='Verificacao diferencial de achados (Cyberpm).')
     parser.add_argument('--input', '-i', help='achados em JSON, JSONL ou TSV')
     parser.add_argument('--url', '-u', help='alvo direto (usa os parametros da URL)')
-    parser.add_argument('--classes', default='sqli,xss,open_redirect,cors,lfi,ssti,crlf,ssrf,methods,host_header,headers')
+    parser.add_argument('--classes', default='sqli,xss,open_redirect,cors,lfi,ssti,crlf,ssrf,methods,host_header,headers,cmdi,log4shell')
     parser.add_argument('--out', '-o', default='reports/verify_out')
     parser.add_argument('--min-confidence', type=int, default=0)
     parser.add_argument('--only', default='', help='filtra classes, ex: sqli,xss')
+    parser.add_argument('--scope', help='arquivo de domínios autorizados; descarta achados fora do escopo')
     parser.add_argument('--deep', action='store_true', help='inclui testes baseados em tempo')
     parser.add_argument('--oob', default='', help='dominio interactsh para testes out-of-band')
     parser.add_argument('--timeout', type=float, default=8.0)
@@ -600,22 +629,34 @@ def main():
     parser.add_argument('--proxy', default='')
     parser.add_argument('--header', action='append', default=[], help='cabecalho extra K:V')
     parser.add_argument('--verify-tls', action='store_true')
-    parser.add_argument('--fail-on', choices=('nenhum', 'confirmado', 'alto'), default='nenhum')
+    parser.add_argument('--fail-on', choices=('nenhum', 'confirmado', 'alto'), default='nenhum',
+                        help='sai com 3 quando houver achado (2 = erro de configuração)')
     args = parser.parse_args()
 
-    if args.input:
-        achados = [n for n in (normalize(r) for r in load_findings(args.input)) if n]
-    elif args.url:
-        achados = from_url(args.url, [c.strip() for c in args.classes.split(',') if c.strip()])
-    else:
-        parser.error('informe --input ou --url')
+    try:
+        domains = load_scope(args.scope)
+        if args.input:
+            achados = [n for n in (normalize(r) for r in load_findings(args.input)) if n]
+        elif args.url:
+            achados = from_url(args.url, [c.strip() for c in args.classes.split(',') if c.strip()])
+        else:
+            parser.error('informe --input ou --url')
+    except (OSError, ValueError, TypeError) as exc:
+        print(f'[!] erro de configuração: {exc}', file=sys.stderr)
+        return EXIT_CONFIG
 
     if args.only:
         permitidas = {c.strip() for c in args.only.split(',')}
         achados = [a for a in achados if a['classe'] in permitidas]
+    if domains is not None:
+        scoped = [item for item in achados if scope_allows(item['url'], domains)]
+        dropped = len(achados) - len(scoped)
+        if dropped:
+            print(f'[·] {dropped} achado(s) fora do escopo ignorado(s)', flush=True)
+        achados = scoped
     if not achados:
         print('[!] nenhum achado verificavel', flush=True)
-        return 0
+        return EXIT_OK
 
     headers = {}
     for item in args.header:
@@ -625,7 +666,7 @@ def main():
     client = Client(timeout=args.timeout, headers=headers, proxy=args.proxy,
                     insecure=not args.verify_tls, rate=args.rate)
     ctx = Ctx(timeout=args.timeout, deep=args.deep, oob=args.oob)
-    alvo = args.url or achados[0]['url']
+    alvo = achados[0]['url']
     print(f'[·] verificando {len(achados)} achado(s) com {args.workers} workers', flush=True)
 
     resultados = []
@@ -644,7 +685,7 @@ def main():
         with lock:
             resultados.append(achado)
             marca = {'confirmado': 'OK ', 'provavel': '~~ ', 'possivel': '·  ',
-                     'refletido': '·  ', 'nao_reproduzido': 'x  ', 'inconclusivo': '?  '}[achado['veredito']]
+                     'refletido': '·  ', 'informativo': 'i  ', 'nao_reproduzido': 'x  ', 'inconclusivo': '?  '}.get(achado['veredito'], '·  ')
             print(f'[{marca}] {achado["classe"]:<14} {achado["veredito"]:<16} '
                   f'{achado["confianca"]:>3}%  {achado["url"][:90]}', flush=True)
 
@@ -653,18 +694,22 @@ def main():
 
     itens = F.dedupe(resultados)
     itens = [i for i in itens if i['confianca'] >= args.min_confidence]
-    Path(args.out).parent.mkdir(parents=True, exist_ok=True)
-    arquivos = F.export(itens, args.out, alvo)
+    try:
+        Path(args.out).parent.mkdir(parents=True, exist_ok=True)
+        arquivos = F.export(itens, args.out, alvo)
+    except OSError as exc:
+        print(f'[!] erro de configuração da saída: {exc}', file=sys.stderr)
+        return EXIT_CONFIG
     resumo = F.summarize(itens)
     print('[·] resumo: ' + json.dumps(resumo, ensure_ascii=False), flush=True)
     print('[·] saidas: ' + ', '.join(arquivos), flush=True)
 
     if args.fail_on == 'confirmado' and resumo['confirmados']:
-        return 1
+        return EXIT_FINDING
     if args.fail_on == 'alto' and any(i['severidade'] in ('alto', 'critico') and
                                       i['veredito'] == 'confirmado' for i in itens):
-        return 1
-    return 0
+        return EXIT_FINDING
+    return EXIT_OK
 
 
 if __name__ == '__main__':

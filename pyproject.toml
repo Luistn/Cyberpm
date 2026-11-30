@@ -1,0 +1,46 @@
+[project]
+name = "cyberpm"
+dynamic = ["version"]
+description = "Auditoria de segurança web assistida com evidências para Kali Linux"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "Luis", url = "https://github.com/Luistn" }]
+classifiers = [
+  "Environment :: Console",
+  "Operating System :: POSIX :: Linux",
+  "Programming Language :: Python :: 3",
+  "Topic :: Security",
+]
+
+[project.urls]
+Homepage = "https://github.com/Luistn/Cyberpm"
+Issues = "https://github.com/Luistn/Cyberpm/issues"
+Changelog = "https://github.com/Luistn/Cyberpm/blob/main/CHANGELOG.md"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["ui"]
+py-modules = ["findings", "sarif_export", "gui_helpers"]
+
+[tool.setuptools.dynamic]
+version = { file = "VERSION" }
+
+[tool.ruff]
+line-length = 120
+target-version = "py310"
+exclude = ["cyberpm-out", "reports", "pocs", "results"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "B", "UP", "C4", "SIM", "RUF"]
+ignore = ["E501"]
+
+[tool.mypy]
+python_version = "3.10"
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
