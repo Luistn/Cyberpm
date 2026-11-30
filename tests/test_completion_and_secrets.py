@@ -39,6 +39,7 @@ class CompletionAndSecretsTests(unittest.TestCase):
                 app.total_phases = 2
                 app.progress_text = SimpleNamespace(set=lambda text: None)
                 app.current_phase = None
+                app.output_dir = None
                 app.stop_requested = stopped
                 if finished:
                     app.on_line('EVENT|FINISH|1')

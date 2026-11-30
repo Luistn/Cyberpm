@@ -1,3 +1,7 @@
+# v1.7.40
+
+- O limite de tempo do OWASP ZAP na fase 21 é registrado como execução parcial. A interface exibe “Executado com ressalvas” quando essa é a condição de encerramento.
+
 # v1.7.39
 
 - O terminal descreve o objetivo de cada fase. O comando `--phase-plan` lista fases, ferramentas e objetivos sem iniciar a auditoria.

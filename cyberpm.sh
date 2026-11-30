@@ -1117,6 +1117,7 @@ phase_15(){
     warn "ZAP indisponível: requer zap-cli ou Docker; fase não executada"
     return 3
   fi
+  ((rc == 124 || rc == 137)) && return 124
   ((rc == 0)) || return 1
   return 0
 }
@@ -1703,7 +1704,7 @@ run_target(){
     if ((phase_rc == 3)); then
       skipped_phases=$((skipped_phases+1))
       [[ "$phase_state" != processada ]] || phase_state=nao_executada
-    elif ((phase_rc == 124)) && [[ -f "$OUT/controle/limite_$phase_id.txt" ]]; then
+    elif ((phase_rc == 124)) && { ((phase_id == 21)) || [[ -f "$OUT/controle/limite_$phase_id.txt" ]]; }; then
       phase_state=parcial_limite_tempo
     elif ((phase_id == 1 && phase_rc == 4)); then
       phase_state=parcial_fonte_externa
