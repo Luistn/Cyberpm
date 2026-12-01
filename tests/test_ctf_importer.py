@@ -300,7 +300,7 @@ class ImportWindowTests(unittest.TestCase):
             self.assertIn('Hexadecimal → texto', output)
             guide, _ = panel.import_guides['Logs']
             self.assertIn('figura.png → Arquivos', guide)
-            self.assertIn('Metadados ExifTool', guide)
+            self.assertIn('exiftool -G1 -a -s --', guide)
             row = next(key for key, path in importer.files.items() if path.name == 'pista.txt')
             importer.tree.selection_set(row)
             importer.selected()

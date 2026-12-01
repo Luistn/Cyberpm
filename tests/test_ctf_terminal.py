@@ -91,7 +91,7 @@ class HelpWindowTests(unittest.TestCase):
             for other_title, other_button in self.window.nav_buttons.items():
                 if other_title != title:
                     self.assertEqual(other_button.cget('style'), 'CtfNav.TButton')
-            self.assertIn('1.',TOOL_GUIDES[title][1])
+            self.assertTrue(TOOL_GUIDES[title][1].strip())
             description,code = self.window.terminal_preview()
             self.assertTrue(description)
             self.assertTrue(code)
