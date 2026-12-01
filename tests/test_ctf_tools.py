@@ -91,8 +91,7 @@ class CtfWindowTests(unittest.TestCase):
         self.root.withdraw()
         self.app = Cyberpm.__new__(Cyberpm)
         self.app.root = self.root
-        self.app.open_ctf()
-        self.window = self.app.ctf_window
+        self.window = CtfWindow(self.root)
         self.window.withdraw()
 
     def tearDown(self):
@@ -101,9 +100,13 @@ class CtfWindowTests(unittest.TestCase):
         if hasattr(self, 'root'):
             self.root.destroy()
 
-    def test_entry_point_reuses_window_and_conversion_finishes(self):
-        self.app.open_ctf()
-        self.assertIs(self.app.ctf_window, self.window)
+    def test_public_entry_point_shows_notice(self):
+        with patch('cyberpm_gui.messagebox.showinfo') as notice:
+            self.app.open_ctf()
+        notice.assert_called_once()
+        self.assertFalse(hasattr(self.app, 'ctf_window'))
+
+    def test_conversion_finishes(self):
         self.window.input_text.insert('1.0', base64.b64encode(b'CTF{teste}').decode())
         self.window.decode()
         deadline = time.monotonic() + 3
