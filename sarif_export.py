@@ -20,7 +20,7 @@ def export(tsv: Path, target: str) -> dict:
     target_uri = origin(target)
     document = json.loads(to_sarif([], target_uri))
     run = document['runs'][0]
-    rules = {}
+    rules: dict[str, dict[str, str | dict[str, str]]] = {}
     with tsv.open(encoding='utf-8', errors='replace', newline='') as stream:
         for number, line in enumerate(stream, 1):
             row = line.rstrip('\r\n').split('\t', 4)
