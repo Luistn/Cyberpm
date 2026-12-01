@@ -138,7 +138,7 @@ class CtfWindow(tk.Toplevel):
             ('Evidências', (('Arquivos', self.file_tab), ('Codificação', self.decode_tab),
                             ('Capturas', self.capture_tab), ('Logs', self.logs_tab))),
             ('Rede', (('Web e sessão', self.web_tab), ('Portas', self.ports_tab))),
-            ('Estudo', (('Gerador de listas', self.wordlist_tab), ('Guia e listas', self.guide_tab))),
+            ('Estudo', (('Gerador de listas', self.wordlist_tab), ('Ferramentas locais', self.guide_tab))),
         )
         for row, (section, pages) in enumerate(sections):
             ttk.Label(navigation, text=section).grid(row=row, column=0, sticky='w', padx=(0, 6))
