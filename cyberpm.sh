@@ -40,10 +40,7 @@ AUTH_USER="${AUTH_USER:-}"
 AUTH_PASS="${AUTH_PASS:-}"
 AUTH_SECRET="${AUTH_SECRET:-}"
 LOGIN_URL="${LOGIN_URL:-}"
-HARVEST=1
-VALIDATE=1
 ZAP_SCAN=1
-BRUTE=1
 BRUTE_WORDLIST="${BRUTE_WORDLIST:-}"
 PHASE_LIST="${PHASE_LIST:-}"
 
@@ -53,7 +50,7 @@ declare -A RUNS=()
 HDRS=()
 
 R=$'\033[0m'; B=$'\033[1m'; RD=$'\033[31m'; GR=$'\033[32m'; YL=$'\033[33m'
-BL=$'\033[34m'; MG=$'\033[35m'; CY=$'\033[36m'
+BL=$'\033[34m'; CY=$'\033[36m'
 
 PHASE_TOOLS=('' 'whois, RDAP, dig, subfinder, assetfinder, curl (crt.sh)' 'nmap, naabu' 'whatweb, wafw00f, httpx, wpscan, curl' 'gau, waybackurls, katana, waymore, ffuf, curl' 'curl, parser HTML' 'js_downloader.py, Retire.js, análise local' 'curl, api_probe.py (GET/OPTIONS)' 'grep, Arjun, ParamSpider' 'curl' 'dig' 'análise local de logins' 'curl' 'curl (OPTIONS)' 'curl, testssl.sh' 'nuclei' 'vulnx, inventário local de CVEs' 'sqlmap' 'análise local' 'dalfox' 'curl' 'OWASP ZAP' 'curl' 'análise local' 'análise local' 'análise local' 'curl' 'análise local de dados sensíveis' 'análise local' 'Cyberpm / manual')
 
@@ -1402,8 +1399,8 @@ phase_29(){
   printf 'Endpoint\tArquivo\n' > "$f/endpoints.tsv"
   printf 'Tipo\tValor\tArquivo\n' > "$f/segredos.tsv"
   local js_rc=0
-  local u name body
-  local helper="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/js_downloader.py"
+  local u name helper
+  helper="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/js_downloader.py"
   if [[ -f "$helper" ]] && command -v python3 >/dev/null 2>&1; then
     timeout --signal=TERM --kill-after=3s 95s python3 -u "$helper" --base "$BASE" --list "$f/lista.txt" --out "$f/arquivos" --manifest "$f/manifest.tsv" --workers 5 --timeout 8 || { js_rc=$?; warn "Download JS interrompido ou parcial; consultar download_erros.tsv e manifest.tsv"; }
   else
@@ -1452,7 +1449,12 @@ SELECTED=()
 choose_phases(){
   case "$MODE" in
     rapido) SELECTED=(1 2 3 4 5 6 7 8 9 15 16);;
-    *) SELECTED=($(seq 1 29)); [[ "$ZAP_SCAN" == 0 ]] && SELECTED=($(printf '%s\n' "${SELECTED[@]}" | grep -v '^21$'));;
+    *)
+      mapfile -t SELECTED < <(seq 1 29)
+      if [[ "$ZAP_SCAN" == 0 ]]; then
+        mapfile -t SELECTED < <(printf '%s\n' "${SELECTED[@]}" | grep -v '^21$')
+      fi
+      ;;
   esac
   if [[ -n "$PHASE_LIST" ]]; then
     SELECTED=()
@@ -1461,7 +1463,9 @@ choose_phases(){
   if [[ " ${SELECTED[*]} " == *" 16 "* && " ${SELECTED[*]} " != *" 2 "* ]]; then
     SELECTED+=(2)
   fi
-  SELECTED=($(printf '%s\n' "${SELECTED[@]}" | sort -nu))
+  if ((${#SELECTED[@]})); then
+    mapfile -t SELECTED < <(printf '%s\n' "${SELECTED[@]}" | sort -nu)
+  fi
   # Review authorization after discovery, once, rather than asking to go back.
   local ordered=() phase final_auth=0
   for phase in "${SELECTED[@]}"; do
@@ -1717,7 +1721,7 @@ run_target(){
   info "Ordem planejada: ${SELECTED[*]} (fase 20, quando incluída, executa por último)"
   local web_ready=0
   connection_preflight || web_ready=$?
-  local queue=() p q failed_phases=0 skipped_phases=0
+  local queue=() p failed_phases=0 skipped_phases=0
   RUNS=()
   for p in "${SELECTED[@]}"; do queue+=("$p"); done
   while ((${#queue[@]})); do
