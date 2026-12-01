@@ -3,6 +3,7 @@
 import os
 import signal
 import subprocess
+from contextlib import suppress
 from threading import Thread
 
 
@@ -21,10 +22,8 @@ def read(proc, events, clean):
 
 
 def _signal_group(proc, sig):
-    try:
+    with suppress(ProcessLookupError, PermissionError):
         os.killpg(proc.pid, sig)
-    except (ProcessLookupError, PermissionError):
-        pass
 
 
 def interrupt(proc):
@@ -34,10 +33,8 @@ def interrupt(proc):
 
 def _stop(proc, events):
     _signal_group(proc, signal.SIGTERM)
-    try:
+    with suppress(subprocess.TimeoutExpired):
         proc.wait(timeout=1.5)
-    except subprocess.TimeoutExpired:
-        pass
     _signal_group(proc, signal.SIGKILL)
     try:
         code = proc.wait(timeout=1.5)
