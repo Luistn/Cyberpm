@@ -4,6 +4,7 @@ import binascii
 from collections import defaultdict
 import hashlib
 from heapq import nsmallest
+from html.parser import HTMLParser
 import ipaddress
 from pathlib import Path
 import re
@@ -18,7 +19,8 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 TEST_FLAG_BODIES = r'(?:fake_flag_for_testing|f4k3_fl4g_for_t3st1ng)'
 TEST_FLAG_PATTERN = re.compile(r'\b(?:CTF|CASCO|HTB)\{' + TEST_FLAG_BODIES + r'\}', re.IGNORECASE)
-FLAG_PATTERN = re.compile(r'\b(?:(?:CTF|CASCO|HTB|(?i:flag))\{(?!(?i:' + TEST_FLAG_BODIES + r')\})[^{}\s]{1,150}\}|CASCO\[[^\[\]\s]{1,150}\])')
+EXAM_FLAG_PREFIXES = ('PMRJ{', 'PMERJ{')
+FLAG_PATTERN = re.compile(r'\b(?:PME?RJ\{[^{}\s]{1,150}\}|(?:CTF|CASCO|HTB|(?i:flag))\{(?!(?i:' + TEST_FLAG_BODIES + r')\})[^{}\s]{1,150}\}|CASCO\[[^\[\]\s]{1,150}\])')
 ELF_TEXT_WORDS = re.compile(rb'(?:[\x21-\x7e]\x00\x00\x00){5,}')
 CAPTURE_SUFFIXES = {'.pcap', '.pcapng', '.cap'}
 ENCODING_OPERATIONS = {'.b64': 'Base64 → texto', '.base64': 'Base64 → texto',
@@ -55,8 +57,90 @@ def encoding_operation(path):
     return None
 
 
+NETWORK_FILTERS = {
+    'Visão geral': '',
+    'ARP': 'arp',
+    'DHCP': 'dhcp',
+    'DNS': 'dns',
+    'HTTP': 'http',
+    'TCP': 'tcp',
+    'Correio (SMTP, POP e IMAP)': 'smtp || pop || imap',
+}
+
+
+NETWORK_READING = {
+    'Visão geral': 'Compare protocolos, origem, destino e horário. Use o protocolo citado no enunciado para procurar a pista.',
+    'ARP': 'Compare o IP anunciado e o MAC de origem. Anote o quadro e o par IP–MAC pedido.',
+    'DHCP': 'Procure Discover, Offer, Request e Ack. Confira o endereço atribuído e a opção Server Identifier.',
+    'DNS': 'Compare nomes consultados e respostas. Em respostas TXT, confira o valor e o número do quadro.',
+    'HTTP': 'Relacione método, caminho e status. Confira o corpo da resposta e o fluxo TCP que o contém.',
+    'TCP': 'Use origem, destino e portas para identificar a conversa. Confira os dados do fluxo relevante.',
+    'Correio (SMTP, POP e IMAP)': 'Identifique o protocolo e leia o fluxo TCP. Em um fluxo cifrado, confira os metadados visíveis.',
+}
+
+
+def network_capture_command(path, profile='Visão geral', *, validate_file=True, details=False):
+    source = local_file(path) if validate_file else str(path)
+    args = ['tshark', '-n', '-r', source]
+    display_filter = NETWORK_FILTERS[profile]
+    args += ['-Y', display_filter] if display_filter else ['-c', '1000']
+    if details:
+        args.extend(['-T', 'fields', '-e', 'frame.number', '-e', 'frame.protocols',
+                     '-e', '_ws.col.Info', '-e', 'dns.txt', '-e', 'http.file_data',
+                     '-e', 'tcp.payload', '-e', 'udp.payload'])
+    return args
+
+
+def network_capture_report(profile, args, output):
+    rows = []
+    findings = {}
+    diagnostics = []
+    for line in output.splitlines():
+        columns = line.split('\t')
+        if len(columns) != 7 or not columns[0].isdigit():
+            if line.strip():
+                diagnostics.append(line)
+            continue
+        frame, protocols, info, dns, http, tcp, udp = columns
+        fields = [('resumo do quadro', info), ('registro DNS TXT', dns)]
+        for name, value in (('corpo HTTP', http), ('dados TCP', tcp), ('dados UDP', udp)):
+            if not value:
+                continue
+            for part in value.split(','):
+                try:
+                    decoded = bytes.fromhex(part.replace(':', '')).decode('utf-8', 'replace')
+                except ValueError:
+                    decoded = part
+                fields.append((name, decoded))
+        for name, value in fields:
+            for flag in FLAG_PATTERN.findall(value):
+                findings.setdefault(flag, f'quadro {frame} · {name}')
+        rows.append(f'{frame}  {protocols}  {info}' + (f' · TXT: {dns}' if dns else ''))
+
+    lines = [f'Rede · {profile}', '', 'Passos executados',
+             f'1. Aplique o filtro {NETWORK_FILTERS[profile] or "Visão geral"} à captura.',
+             f'2. {NETWORK_READING[profile]}',
+             '3. Use o número do quadro para conferir a origem no Wireshark.',
+             '', 'Comando:', shlex.join(args), '', 'Resultado']
+    if findings:
+        ordered = sorted(findings, key=lambda flag: not flag.startswith(EXAM_FLAG_PREFIXES))
+        lines.extend(f'{flag} · {findings[flag]}' for flag in ordered)
+    elif rows:
+        lines.append('Nenhuma flag reconhecida nos campos lidos. Use a orientação acima para localizar a pista.')
+    elif not diagnostics:
+        lines.append('Nenhum quadro corresponde ao filtro selecionado.')
+    if rows:
+        lines.extend(['', 'Quadro · Protocolos · Resumo', *rows[:100]])
+        if len(rows) > 100:
+            lines.append(f'Exibindo os primeiros 100 de {len(rows)} quadros lidos.')
+    if diagnostics:
+        lines.extend(['', *diagnostics])
+    return '\n'.join(lines) + '\n'
+
+
 def local_evidence_guide(path):
     path = Path(path)
+    source = str(path)
     suffix = path.suffix.lower()
     try:
         with path.open('rb') as handle:
@@ -66,24 +150,56 @@ def local_evidence_guide(path):
     if suffix in CAPTURE_SUFFIXES or header[:4].hex() in {
         'a1b2c3d4', 'd4c3b2a1', 'a1b23c4d', '4d3cb2a1', '0a0d0d0a',
     }:
-        return ('Capturas', ['tshark', '-n', '-r', str(path), '-c', '1000'],
-                'Em Modo, escolha Resumo filtrado, deixe Filtro vazio e clique em Ler com TShark. Para examinar os pacotes individualmente, use Abrir no Wireshark.')
-    if suffix == '.log':
-        return ('Logs', ['sed', '-n', '1,100p', '--', str(path)],
-                'Clique em Filtrar e agrupar e confira as linhas na saída.')
-    operation = encoding_operation(path)
-    if operation:
-        args = (['xxd', '-r', '-p', str(path)] if operation == 'Hexadecimal → texto'
-                else ['base64', '--decode', '--', str(path)])
-        return 'Codificação', args, f'Selecione {operation}, clique em Converter e confira o texto na saída.'
-    if suffix in {'.jpg', '.jpeg', '.png', '.gif', '.webp', '.pdf'}:
-        return ('Arquivos', ['exiftool', '-G1', '-a', '-s', str(path)],
-                '1. Clique em Assinatura, hash e strings para identificar o formato e ler o texto imprimível.\n2. Clique em Metadados ExifTool e confira comentários e campos do documento.')
-    if suffix == '.http' or header.startswith(b'HTTP/'):
-        return ('Arquivos', ['sed', '-n', '1,100p', '--', str(path)],
-                'Clique em Ler resposta HTTP salva e confira o status, os cabeçalhos e o corpo.')
-    return ('Arquivos', ['file', '--', str(path)],
-            'Clique em Assinatura, hash e strings e confira o tipo, o hash e o texto imprimível.')
+        tab, tool = 'Capturas', 'TShark / Wireshark'
+        base = ['tshark', '-n', '-r', source]
+        steps = [
+            ('Liste os protocolos e identifique o tráfego citado no enunciado.',
+             network_capture_command(source, validate_file=False)),
+            ('Se o enunciado citar ARP ou DHCP, confira os endereços e as mensagens do protocolo.',
+             [*base, '-c', '1000', '-Y', 'arp || dhcp']),
+            ('Para DNS, compare os nomes consultados e o valor dos registros TXT.',
+             [*base, '-Y', 'dns', '-T', 'fields', '-e', 'frame.number',
+              '-e', 'dns.qry.name', '-e', 'dns.txt']),
+            ('Para tráfego TCP, liste os índices de conversa e os protocolos.',
+             [*base, '-Y', 'tcp', '-T', 'fields', '-e', 'frame.number',
+              '-e', 'tcp.stream', '-e', 'frame.protocols']),
+            ('Leia a conversa relevante. Substitua 0 pelo índice encontrado.',
+             capture_command(source, 'Conversa TCP', validate_file=False)),
+        ]
+    elif suffix == '.log':
+        tab, tool = 'Logs', 'sed / grep'
+        steps = [
+            ('Confira o formato e os horários das primeiras linhas.', ['sed', '-n', '1,100p', '--', source]),
+            ('Localize eventos relevantes. Ajuste os termos ao enunciado.',
+             ['grep', '-inE', 'alert|error|flag', '--', source]),
+        ]
+    elif operation := encoding_operation(path):
+        tab, tool = 'Codificação', 'xxd' if operation == 'Hexadecimal → texto' else 'base64'
+        args = (['xxd', '-r', '-p', source] if tool == 'xxd' else ['base64', '--decode', '--', source])
+        steps = [(f'Use {operation} e confira a mensagem resultante.', args)]
+    elif suffix in {'.jpg', '.jpeg', '.png', '.gif', '.webp', '.pdf'}:
+        tab, tool = 'Arquivos', 'file / ExifTool / strings'
+        steps = [
+            ('Identifique o tipo do arquivo.', ['file', '--', source]),
+            ('Procure comentários e descrições nos metadados.', ['exiftool', '-G1', '-a', '-s', '--', source]),
+            ('Procure pistas no texto imprimível.', ['strings', '-a', '--', source]),
+        ]
+    elif suffix == '.http' or header.startswith(b'HTTP/'):
+        tab, tool = 'Arquivos', 'sed / grep'
+        steps = [
+            ('Leia o status e os cabeçalhos da resposta HTTP salva.', ['sed', '-n', '1,/^$/p', '--', source]),
+            ('Examine o corpo e os campos que podem conter a flag.',
+             ['grep', '-inE', 'flag|CTF[{]|CASCO[{]|PME?RJ[{]', '--', source]),
+        ]
+    else:
+        tab, tool = 'Arquivos', 'file / strings'
+        steps = [
+            ('Identifique o formato da evidência.', ['file', '--', source]),
+            ('Leia o texto imprimível em busca da pista.', ['strings', '-a', '--', source]),
+        ]
+    guide = '\n\n'.join(f'{number}. {instruction}\n{shlex.join(args)}'
+                         for number, (instruction, args) in enumerate(steps, start=1))
+    return tab, steps[0][1], f'Ferramenta indicada: {tool}\n\n{guide}'
 
 
 def generate_wordlist(seeds, suffixes='', variations=True, limit=50000):
@@ -673,9 +789,98 @@ def capture_command(path, mode, display_filter='', stream='0', validate_file=Tru
         return args + ['-q', '-z', f'follow,tcp,ascii,{number}']
     if mode == 'Consultas DNS':
         return args + ['-Y', 'dns.flags.response == 0', '-T', 'fields', '-e', 'dns.qry.name']
+    if mode == 'IP e portas':
+        return args + ['-q', '-z', 'endpoints,ip', '-z', 'endpoints,ipv6',
+                       '-z', 'conv,tcp', '-z', 'conv,udp']
+    if mode in ('HTTP', 'FTP', 'Telnet'):
+        protocol = {'HTTP': 'http', 'FTP': 'ftp || ftp-data', 'Telnet': 'telnet'}[mode]
+        return args + ['-Y', protocol, '-T', 'fields', '-E', 'header=y',
+                       '-e', 'frame.number', '-e', 'tcp.stream', '-e', 'ip.src',
+                       '-e', 'ipv6.src', '-e', 'tcp.srcport', '-e', 'ip.dst',
+                       '-e', 'ipv6.dst', '-e', 'tcp.dstport', '-e', '_ws.col.Info']
     if display_filter.strip():
-        args += ['-Y', display_filter.strip()]
+        return args + ['-Y', display_filter.strip()]
     return args + ['-c', '1000']
+
+
+def hash_format_report(value):
+    value = value.strip()
+    if not value or len(value.splitlines()) != 1:
+        raise ValueError('Informe um hash em uma única linha.')
+    prefixes = {
+        '$2a$': 'bcrypt', '$2b$': 'bcrypt', '$2y$': 'bcrypt',
+        '$argon2id$': 'Argon2id', '$argon2i$': 'Argon2i', '$argon2d$': 'Argon2d',
+        '$1$': 'md5crypt', '$5$': 'sha256crypt', '$6$': 'sha512crypt', '$y$': 'yescrypt',
+    }
+    for prefix, name in prefixes.items():
+        if value.startswith(prefix):
+            return f'Prefixo {prefix} compatível com {name}. Confira os parâmetros e o sal no valor completo.'
+    if re.fullmatch(r'[0-9a-fA-F]+', value):
+        formats = {32: 'MD5 ou NTLM', 40: 'SHA-1', 56: 'SHA-224',
+                   64: 'SHA-256', 96: 'SHA-384', 128: 'SHA-512'}
+        hint = formats.get(len(value), 'sem formato comum correspondente nesta lista')
+        return f'{len(value)} caracteres hexadecimais. Exemplos compatíveis: {hint}. O tamanho sozinho não confirma o algoritmo.'
+    return 'Formato sem assinatura reconhecida. Confira a origem, a presença de sal e o formato descrito no enunciado.'
+
+
+class HtmlRoutes(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.routes = set()
+
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        if tag == 'form':
+            method = (attrs.get('method') or 'GET').upper()
+            self.routes.add((method, attrs.get('action') or '(página atual)'))
+        elif tag in ('a', 'link', 'script', 'iframe', 'img'):
+            url = attrs.get('href' if tag in ('a', 'link') else 'src')
+            if not url or not url.strip():
+                return
+            url = url.strip()
+            scheme = re.match(r'^[a-z][a-z0-9+.-]*:', url, re.IGNORECASE)
+            if not scheme or scheme.group().lower() in ('http:', 'https:'):
+                self.routes.add((tag, url))
+
+
+def html_route_report(path):
+    with Path(local_file(path)).open(encoding='utf-8', errors='replace') as source:
+        html = source.read(2_000_001)
+    if len(html) > 2_000_000:
+        raise ValueError('Selecione um HTML de até 2 milhões de caracteres.')
+    parser = HtmlRoutes()
+    parser.feed(html)
+    parser.close()
+    routes = '\n'.join(f'{kind} · {url}' for kind, url in sorted(parser.routes))
+    return f'ROTAS NO HTML\n{routes or "Nenhum link ou formulário identificado."}\n\nCÓDIGO-FONTE\n{html}'
+
+
+def flag_folder_report(directory):
+    root = Path(directory)
+    results = []
+    failures = []
+    for parent, _, files in os.walk(root, onerror=lambda exc: failures.append(str(exc))):
+        if 'flag.txt' not in files:
+            continue
+        path = Path(parent) / 'flag.txt'
+        if path.is_symlink() or not path.is_file():
+            continue
+        try:
+            with path.open(encoding='utf-8', errors='replace') as source:
+                data = source.read(1_000_001)
+        except OSError as exc:
+            failures.append(str(exc))
+            continue
+        matches = [
+            f'{path.relative_to(root)}:{line_number} · {flag}'
+            for line_number, line in enumerate(data[:1_000_000].splitlines(), 1)
+            for flag in FLAG_PATTERN.findall(line)
+            if flag.startswith(EXAM_FLAG_PREFIXES)
+        ]
+        results.extend(matches or [f'{path.relative_to(root)} · formato da prova não encontrado'])
+        if len(data) > 1_000_000:
+            results.append(f'{path.relative_to(root)} · leitura limitada ao primeiro milhão de caracteres')
+    return '\n'.join((results or ['Nenhum flag.txt encontrado.']) + failures)
 
 
 def web_command(mode, url, cookie=''):

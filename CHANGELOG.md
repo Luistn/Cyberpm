@@ -1,3 +1,8 @@
+# v1.7.45
+
+- Guia offline reorganizado com comandos para analisar evidências locais.
+- Reconhecimento de flags PMRJ, inspeção de HTML e hashes, leitura de PCAP e geração de listas por modelo.
+
 # v1.7.44
 
 - Atualiza o texto do aviso exibido pelo botão CTF.

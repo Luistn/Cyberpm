@@ -9,7 +9,127 @@ from ctf_tools import generate_wordlist, local_file, log_report, save_wordlist
 from system_clipboard import write_text
 
 
+ENCODING_GUIDE = """Como identificar a operação
+
+Comece pelo enunciado. Procure o nome da operação, a chave ou semente, o formato dos dados e qualquer trecho conhecido da mensagem. Depois confira se a saída faz sentido no contexto do desafio.
+
+Base64
+Letras, números e, em algumas variantes, os símbolos + e /. Pode terminar em = ou ==. Por exemplo, Q1RGe21hcGF9 decodifica para CTF{mapa}. Em Codificação, cole só a mensagem, selecione Base64 → texto e clique em Converter.
+printf '%s' 'Q1RGe21hcGF9' | base64 -d
+
+Hexadecimal
+Pares de dígitos de 0 a 9 e letras de A a F. Podem aparecer juntos ou separados por espaços. Por exemplo, 43 54 46 7b começa com CTF{. Selecione Hexadecimal → texto e confira se os bytes viram texto legível.
+printf '%s' '43 54 46 7b' | xxd -r -p
+
+XOR de um byte
+Use quando o enunciado indicar XOR com uma chave de um byte, como 2a. Cole os bytes em hexadecimal, informe a chave e escolha XOR de um byte. Se você souber o início do texto, como CTF{, escolha Descobrir chave XOR e informe o prefixo. No exemplo, 69 XOR 43 dá 2a. A operação pressupõe a mesma chave em todos os bytes.
+
+AES-CBC com IV numérico
+Use a seção AES-CBC para o exercício que fornece uma semente, os primeiros 16 bytes conhecidos em UTF-8, o criptograma em hexadecimal e a regra de chave SHA-1 truncada a 16 bytes. Cole os três valores nos campos e clique em Decifrar AES-CBC. A ferramenta calcula o IV numérico diretamente, remove o preenchimento PKCS#7 e mostra o código secreto e a mensagem.
+Script e comando abre a versão para terminal. Com python3-cryptography instalado, execute na pasta do CyberPM:
+python3 ctf_aes_cbc.py 'SEMENTE' 'TEXTO_INICIAL' 'CRIPTOGRAMA_HEX'
+
+Outros modos AES · chave fornecida
+Abra Modos AES e exemplos. Escolha o modo indicado no exercício, clique em Carregar exemplo e depois em Decifrar para praticar. AES-128, AES-192 e AES-256 indicam tamanho de chave. ECB, CBC e os outros nomes indicam como os blocos são processados.
+
+• ECB usa a chave e blocos completos, sem IV. Marque PKCS#7 somente se o enunciado indicar esse preenchimento.
+• CBC usa um IV de 16 bytes e blocos completos. Confira se o exercício usa PKCS#7 ou dados já alinhados.
+• CTR usa um bloco contador inicial de 16 bytes, na forma exata indicada pelo exercício.
+• CFB, CFB8 e OFB usam IV de 16 bytes. CFB8 usa segmentos de 8 bits. Confira o tamanho do segmento quando o código especificar CFB.
+• XTS usa duas chaves AES concatenadas e um tweak de 16 bytes. É comum em exercícios de setores de disco.
+• GCM, CCM, OCB e GCM-SIV usam nonce e tag. Se houver AAD, inclua os bytes exatos. O formulário aceita a tag separada ou no fim do criptograma. O exemplo usa tags de 16 bytes.
+• SIV usa a tag no início do criptograma. Informe o AAD se houver e deixe o campo IV vazio. Se o enunciado usar vários campos autenticados, confira a API original.
+
+Identificação pelo código ou enunciado
+Cole o código que cria a cifra ou o enunciado para identificar o modo automaticamente. Se digitar o texto, clique em Identificar modo. O CyberPM procura nomes como modes.CBC, AES.MODE_CTR, AESGCM e AES.MODE_CCM, sem executar o código. Se houver só um modo citado, o painel o seleciona. Se houver mais de um, a saída lista as possibilidades. Se o código usar outro modo, siga a biblioteca e o formato indicados pelo exercício. O suporte a alguns modos depende da versão do cryptography e do OpenSSL.
+
+Identifique o formato antes da cifra
+Base64 e hexadecimal representam bytes. Uma sequência em hexadecimal pode ser o próprio criptograma AES. O formato e o tamanho, por si só, são insuficientes para identificar a cifra. Se a conversão resultar em dados binários, volte ao enunciado e procure as pistas de algoritmo, chave ou modo.
+
+Texto → Base64 e Texto → hexadecimal fazem a conversão inversa. Carregar exemplo usa a operação selecionada. Ver comando gera um script para repetir a conversão no terminal.
+"""
+
+
+OFFLINE_CTF_GUIDE = r"""Antes da aula
+
+Abra a VM entregue pelo professor no VirtualBox e crie um snapshot. Se houver duas VMs na mesma rede interna, use o mesmo nome de rede nas duas e siga o endereçamento informado na aula. Salve os enunciados e arquivos de apoio no Kali e confira se as ferramentas de que você precisa já estão instaladas.
+
+Durante a aula
+
+1. Em Abrir desafio, selecione o ZIP ou a pasta. Leia o enunciado e encaminhe a evidência à aba correspondente. Para uma pista copiada, use Colar enunciado.
+2. Em Arquivos, confira assinatura, SHA-256 e texto imprimível. Use ExifTool para metadados. Em Capturas, use TShark para ler consultas DNS e conversas TCP de um PCAP. Em Logs, filtre pelo termo indicado no enunciado. Em Codificação, abra texto em Base64 ou hexadecimal.
+3. John the Ripper fica em Ferramentas locais, nos atalhos do CyberPM. Ao revisar o resultado de uma atividade do professor, registre o formato informado e confira o que o enunciado pede como resposta. Se o resultado trouxer uma flag, cole o trecho em Colar enunciado para reconhecê-la.
+4. Quando aparecer PMRJ{...} em Resultados, confira o trecho original e copie a flag inteira, incluindo PMRJ e as chaves. Use a entrega indicada no enunciado. Salvar saída exporta a evidência em TXT.
+
+No terminal do Kali
+
+Confira o tipo e a integridade de um arquivo:
+file -- "evidencia.bin"
+sha256sum -- "evidencia.bin"
+
+Liste metadados de uma imagem:
+exiftool -G1 -a -s -- "imagem.png"
+
+Leia as consultas DNS de uma captura salva:
+tshark -r "captura.pcapng" -Y dns.qry.name -T fields -e dns.qry.name
+
+Procure flags em uma saída em texto:
+grep -nE 'PME?RJ\{[^{}[:space:]]+\}' -- "resultado.txt"
+
+No Guia completo do CTF, abra Script de busca de flags e copie o código para buscar em vários arquivos sem depender do ripgrep.
+
+""" + ENCODING_GUIDE
+
+OFFLINE_FLAG_SCRIPT = r'''"""Uso: python3 buscar_flags.py resultado.txt log.txt"""
+import argparse
+import re
+from pathlib import Path
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Busca flags PMRJ e PMERJ em arquivos de texto.")
+    parser.add_argument("arquivos", nargs="+", type=Path)
+    args = parser.parse_args()
+    found = False
+    pattern = re.compile(r"\bPME?RJ\{[^{}\s]{1,150}\}")
+    for path in args.arquivos:
+        try:
+            with path.open(encoding="utf-8", errors="replace") as source:
+                for number, line in enumerate(source, start=1):
+                    for match in pattern.finditer(line):
+                        print(f"{path}:{number}: {match.group()}")
+                        found = True
+        except OSError as error:
+            parser.exit(2, f"{path}: {error}\n")
+    return 0 if found else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
+'''
+
+
 TOOL_GUIDES = {
+    'Rede': (
+        'TShark · análise de tráfego salvo de ARP, DHCP, DNS, HTTP, TCP e correio.',
+        '1. Abra um PCAP ou PCAPNG e comece pela Visão geral.\n'
+        '2. Com a captura preenchida, selecione o protocolo para filtrar. '
+        'O filtro também é aplicado ao clicar em Wireshark.\n'
+        '3. Abra Capturas para reconstruir uma conversa TCP ou usar outro filtro.\n'
+        '4. Registre o quadro e o campo que sustentam a resposta.\n'
+        '5. Em Praticar com exemplos, escolha Mapa da captura, Nomes consultados no DNS, '
+        'Conexão TCP ao servidor ou Requisição e resposta HTTP. Ao selecionar, a análise roda e mostra a pergunta, a resposta esperada e os quadros.'),
+
+    'Escalada de privilégios': (
+        'Laboratório de permissões Linux com uma VM e um roteiro de tarefas da aula.',
+        '1. Selecione a imagem da VM fornecida na aula e abra-a no hipervisor do computador hospedeiro.\n'
+        '2. Crie um snapshot antes da prática.\n'
+        '3. Na VM da aula, use id para conferir o usuário e os grupos. Para um arquivo indicado '
+        'no enunciado, use stat -- ARQUIVO para conferir o proprietário e as permissões.\n'
+        '4. Registre o enunciado, as permissões esperadas, o resultado observado e a correção proposta. '
+        'Use Salvar ficha para guardar suas anotações.\n'
+        'Identidade e grupos do Kali mostra UID, GID e grupos. Serviços em escuta no Kali mostra '
+        'protocolo, endereço, porta e processo quando disponível. Os botões consultam a máquina que executa o CyberPM.'),
     'Capturas': (
         'TShark / Wireshark · análise de arquivos PCAP e PCAPNG.',
         'Use quando a missão entregar uma captura de rede.\n\n'
@@ -23,19 +143,13 @@ TOOL_GUIDES = {
         '4. Resumo filtrado aceita expressões como http, dns ou tcp.stream == 0. '
         'O filtro escolhe quais pacotes mostrar.\n'
         '5. Copie a evidência solicitada, monte CTF{resposta} e envie no site do CTF. '
-        'Ver comando / código mostra as opções para repetir a leitura pelo terminal.'),
+        'Ver comando / código mostra as opções para repetir a leitura pelo terminal.\n'
+        'Escolha HTTP, FTP ou Telnet para listar quadros desse protocolo. Copie tcp.stream '
+        'para Conversa TCP. Use IP e portas para listar endpoints IPv4/IPv6 e conversações TCP/UDP.'),
     'Codificação': (
-        'Python 3 · bibliotecas base64 e bytes; XOR calculado no próprio painel.',
-        'Use quando a evidência é um texto codificado ou uma sequência hexadecimal.\n\n'
-        '1. Copie somente a mensagem da missão para a caixa de texto.\n'
-        '2. Escolha Base64 → texto para decodificar uma mensagem como Q1RGe...; '
-        'Hexadecimal → texto aceita pares como 43 54 46.\n'
-        '3. Para Chave de um byte, escolha XOR de um byte. Cole os pares hexadecimais e '
-        'informe a chave em hexadecimal. No exercício, 69 XOR 43 resulta em 2a.\n'
-        '4. Descobrir chave XOR recupera a chave quando você conhece o início da mensagem. Informe CTF{ em Prefixo conhecido e converta. A chave e o texto serão mostrados. Clique em Converter e leia a saída abaixo. Se houver CTF{...}, copie desde CTF até a chave final. '
-        'Texto → Base64 e Texto → hexadecimal fazem o caminho de codificação.\n'
-        '5. Carregar exemplo acompanha a operação selecionada. Troque a operação e carregue novamente para '
-        'ver outro caso. Ver comando / código gera um script Python independente com o texto atual.'),
+        'Base64, hexadecimal, XOR de um byte e AES-CBC com IV numérico.',
+        ENCODING_GUIDE + '\nCole um hash e clique em Identificar formato do hash. '
+        'O painel usa o prefixo ou o comprimento hexadecimal para sugerir formatos compatíveis.'),
     'Arquivos': (
         'Python 3 para assinatura, SHA-256 e strings; ExifTool para metadados.',
         'Use quando a missão entregar uma imagem, um .bin ou outro arquivo.\n\n'
@@ -61,28 +175,25 @@ TOOL_GUIDES = {
         '5. A resposta desse exercício é o IP dentro de CTF{...}. Ver comando / código oferece '
         'um script Python com o mesmo agrupamento para rodar no terminal.'),
     'Portas': (
-        'Nmap · conexões TCP nas portas informadas; suporte a IPv4 e IPv6.',
-        'Use quando a missão pedir a porta de um serviço.\n\n'
-        '1. Se estiver usando o ZIP do CTF, execute python3 servico.py em um terminal do Kali e mantenha-o aberto. '
-        'Carregar exemplo inicia um serviço temporário automaticamente neste computador.\n'
-        '2. Digite o host ou IP sem http://. Para o laboratório no mesmo Kali, use 127.0.0.1.\n'
-        '3. Informe as portas, como 8780-8789 ou 80,443. Clique em Executar Nmap.\n'
-        '4. Leia a coluna STATE. open significa que a porta aceitou conexão. Copie o número antes de /tcp.\n'
-        '5. Envie CTF{numero}. Na opção de exemplo, a porta é escolhida automaticamente e pode mudar. '
-        'Ver comando / código explica -sT, -Pn e -p e mostra o comando com os campos atuais.'),
+        'Leia inventários de portas e confira o estado e o serviço informado.',
+        '1. Carregue um exemplo para praticar com uma saída fictícia.\n'
+        '2. Compare PORT, STATE e SERVICE. open indica conexão aceita; closed indica conexão recusada; '
+        'filtered indica que a resposta foi inconclusiva.\n'
+        '3. Se o exercício pedir as portas da própria VM, use Rede → Conferir IPs e consulte ss -lntup '
+        'no Guia da aba Rede.\n'
+        '4. Para o host informado no enunciado, confira o endereço e as portas antes de usar os campos. '
+        'Ver comando mostra os parâmetros atuais.'),
     'Web e sessão': (
-        'curl para HTTP e cookies; SQLmap para SQL injection; Dalfox para XSS; navegador para executar HTML/JS.',
-        'Use a URL do laboratório da missão.\n\n'
-        '1. Inicie python3 lab.py do ZIP no Kali ou clique em Carregar exemplo. '
-        'Para o exemplo, troque a operação e carregue novamente para preencher a rota correspondente.\n'
-        '2. Em Resposta e cabeçalhos, use /admin. Execute sem cookie e observe HTTP 403. '
-        'Depois digite papel=admin em Cookie e execute. No exemplo local, HTTP 200 acompanha CTF{admin_local}.\n'
-        '3. Para testar manualmente, preencha Parâmetro com q e Valor com a entrada da missão. Clique em Montar URL com parâmetro e depois em Executar ou Abrir no navegador. Em SQLmap, use uma URL com parâmetro, como /busca?q=Redes. Clique em Executar e '
-        'leia se q foi identificado como injetável. O guia do site mostra como recuperar a flag pelo formulário.\n'
-        '4. Em Dalfox (XSS), use /xss?q=teste e revise os resultados. Para executar o JavaScript da missão, '
-        'abra o formulário no navegador e envie <script>provarXSS()</script>.\n'
-        '5. O campo Cookie aceita o cabeçalho no formato nome=valor; outro=valor. '
-        'Ver comando / código mostra a URL e o cookie atuais para repetir o pedido no terminal.'),
+        'Respostas HTTP, cabeçalhos, parâmetros e comparação de evidências de sessão.',
+        '1. Para uma resposta salva, carregue Cabeçalhos de resposta salva. O painel mostra a leitura de uma resposta de treino.\n'
+        '2. Compare status, cabeçalhos e corpo. Para abrir seu próprio arquivo, use Arquivos → Ler resposta HTTP salva. O campo X-Lab-Trace '
+        'é a pista da amostra. Em uma resposta 302, Location informa o destino do redirecionamento.\n'
+        '3. Para evidências de acesso, use Revisar IDOR/BOLA para comparar duas respostas já obtidas '
+        'e conferir o que mudou entre as sessões.\n'
+        '4. Se o enunciado fornecer um endereço do laboratório, informe-o em URL do site. '
+        'Ver comando mostra os campos atuais.\n'
+        'Inspecionar HTML salvo abre o código como texto e lista links, recursos e formulários. '
+        'Analise os scripts separadamente para conferir rotas construídas em tempo de execução.'),
     'Gerador de listas': (
         'Python 3 · combina palavras e sufixos e exporta uma wordlist UTF-8 para Hydra ou John.',
         'Use para criar candidatas a senha em um exercício.\n\n'
@@ -95,7 +206,7 @@ TOOL_GUIDES = {
         'A exportação contém todas as candidatas únicas, até o limite de 50 mil.\n'
         '5. No John, selecione esse arquivo em Lista de palavras. No Hydra, selecione em Wordlist de senhas. '
         'Ver comando / código gera um script independente com as palavras e sufixos atuais.'),
-    'Guia e listas': (
+    'Ferramentas locais': (
         'APT para pacotes Kali; SecLists para coleções de listas; atalhos para John e Hydra.',
         '1. Escolha a ferramenta pela evidência. PCAP usa Capturas, texto codificado usa Codificação, '
         'imagem/binário usa Arquivos e eventos de acesso usam Logs.\n'
@@ -105,8 +216,7 @@ TOOL_GUIDES = {
         '/usr/share/seclists/Discovery/Web-Content para caminhos web.\n'
         '4. John e Hydra abrem em janelas próprias do Cyberpm, também acessíveis pelos atalhos desta aba. '
         'John usa hashes locais; Hydra envia tentativas a um login ativo. Cada janela tem exemplo e comando copiável.\n'
-        '5. Para estudar a explicação da missão, abra Histórias e guias. '
-        'Resolva a evidência no Cyberpm e envie a flag na página do desafio.'),
+        '5. Para consultar o passo a passo de uma ferramenta, abra Guia completo do CTF e escolha a seção.'),
 }
 
 ACTION_TOOLS = {

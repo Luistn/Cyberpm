@@ -2,7 +2,9 @@
 import csv
 from io import StringIO
 from itertools import cycle, product, zip_longest
-from string import ascii_lowercase
+from math import prod
+from string import ascii_lowercase, ascii_uppercase, digits
+import re
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 from tkinter.scrolledtext import ScrolledText
@@ -14,7 +16,9 @@ from ctf_tools import save_wordlist
 
 LIMIT = 50_000
 MIXED_MODE = 'Misturar dados de teste'
-MODES = ('Sequência numérica', 'Alfabeto e combinações curtas', 'Nomes e termos', MIXED_MODE)
+PATTERN_MODE = 'Modelo com posições variáveis'
+MODES = ('Sequência numérica', 'Alfabeto e combinações curtas', 'Nomes e termos', PATTERN_MODE, MIXED_MODE)
+PATTERN_FIELDS = {'d': digits, 'l': ascii_lowercase, 'u': ascii_uppercase}
 DATASET_HEADERS = ('nome', 'clube', 'numero')
 PRESETS = {
     'Nomes próprios (exemplos)': ('Ana', 'Bruno', 'Camila', 'Diego', 'Eduarda', 'Felipe', 'Gabriela',
@@ -61,6 +65,30 @@ def letters(alphabet, length, lower=False, upper=False):
     if len(alphabet) ** length > LIMIT:
         raise ValueError(f'Esta configuração passa de {LIMIT} itens. Reduza o alfabeto ou o comprimento.')
     return [''.join(each) for each in product(alphabet, repeat=length)]
+
+
+def patterned_rows(pattern, alphabet=''):
+    """Expand a classroom data template within the usual export limit."""
+    if not pattern or len(pattern) > 256 or any(char in pattern for char in '\r\n\0'):
+        raise ValueError('Informe um modelo de uma linha com até 256 caracteres.')
+    fields = {**PATTERN_FIELDS, 'a': ''.join(dict.fromkeys(alphabet))}
+    if len(fields['a']) > 128 or any(char in fields['a'] for char in '\r\n\0'):
+        raise ValueError('Use até 128 caracteres distintos em uma linha para o conjunto personalizado.')
+    parts = re.split(r'(\{[^{}]*\})', pattern)
+    columns = []
+    for index, part in enumerate(parts):
+        if index % 2:
+            choices = fields.get(part[1:-1])
+            if not choices:
+                raise ValueError('Use {d}, {l}, {u} ou {a} com um conjunto personalizado preenchido.')
+            columns.append(choices)
+        else:
+            if '{' in part or '}' in part:
+                raise ValueError('Confira as chaves das posições variáveis.')
+            columns.append((part,))
+    if prod(map(len, columns)) > LIMIT:
+        raise ValueError(f'O modelo produz mais de {LIMIT} entradas. Reduza as posições variáveis ou o conjunto.')
+    return [''.join(row) for row in product(*columns)]
 
 
 def terms(text, lower=False, upper=False):
@@ -120,6 +148,8 @@ class StudyListsWindow(tk.Toplevel):
         self.width = tk.StringVar(value='3')
         self.alphabet = tk.StringVar(value=ascii_lowercase)
         self.length = tk.StringVar(value='1')
+        self.pattern = tk.StringVar(value='amostra-{a}{d}')
+        self.pattern_alphabet = tk.StringVar(value='AB')
         self.preset = tk.StringVar()
         self.lower = tk.BooleanVar(value=False)
         self.upper = tk.BooleanVar(value=False)
@@ -146,6 +176,11 @@ class StudyListsWindow(tk.Toplevel):
         self.field(alpha, 'Alfabeto', self.alphabet)
         self.field(alpha, 'Comprimento', self.length)
         ttk.Label(alpha, text='Exemplo com ab e comprimento 2: aa, ab, ba, bb.').pack(anchor='w')
+        pattern_panel = self.panels[PATTERN_MODE]
+        self.field(pattern_panel, 'Modelo', self.pattern)
+        self.field(pattern_panel, 'Conjunto para {a}', self.pattern_alphabet)
+        ttk.Label(pattern_panel, text='{d} dígito · {l} minúscula · {u} maiúscula · {a} conjunto personalizado',
+                  wraplength=530).pack(anchor='w')
         custom = self.panels[MODES[2]]
         picker = ttk.Combobox(custom, textvariable=self.preset, values=tuple(PRESETS), state='readonly')
         picker.pack(fill='x', pady=(0, 4))
@@ -209,7 +244,7 @@ class StudyListsWindow(tk.Toplevel):
             self.panels[MODES[0]].pack(fill='x', pady=(0, 8))
         self.panels[mode].pack(fill='x')
         self.case_controls.pack_forget()
-        if mode != MODES[0]:
+        if mode not in (MODES[0], PATTERN_MODE):
             self.case_controls.pack(fill='x', before=self.actions, pady=(0, 8))
         self.show_output('')
         self.status.set(f'A janela e o arquivo exibem a lista completa, com até {LIMIT} itens por geração.')
@@ -233,6 +268,8 @@ class StudyListsWindow(tk.Toplevel):
                 sequence = rows = self.selected_numbers()
             elif mode == MODES[1]:
                 rows = letters(self.alphabet.get(), self.length.get(), self.lower.get(), self.upper.get())
+            elif mode == PATTERN_MODE:
+                rows = patterned_rows(self.pattern.get(), self.pattern_alphabet.get())
             elif mode == MIXED_MODE:
                 lower, upper = self.lower.get(), self.upper.get()
                 names = terms(self.names_input.get('1.0', 'end-1c'), lower, upper)
