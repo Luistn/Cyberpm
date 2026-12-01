@@ -150,9 +150,9 @@ bounded_tool(){ # segundos prefixo comando argumentos...
   exec {stdout_fd}> >(tee "$prefix.stdout"); stdout_pid=$!
   exec {stderr_fd}> >(tee "$prefix.stderr" >&2); stderr_pid=$!
   if ((seconds == 0)); then
-    "$@" >&$stdout_fd 2>&$stderr_fd || rc=$?
+    "$@" 1>&"$stdout_fd" 2>&"$stderr_fd" || rc=$?
   else
-    timeout -k 3s "$seconds" "$@" >&$stdout_fd 2>&$stderr_fd || rc=$?
+    timeout -k 3s "$seconds" "$@" 1>&"$stdout_fd" 2>&"$stderr_fd" || rc=$?
   fi
   exec {stdout_fd}>&- {stderr_fd}>&-
   wait "$stdout_pid" || true
