@@ -252,14 +252,9 @@ class JohnWindow(tk.Toplevel):
         self.poll_id = self.after(100,self.poll)
 
     def show_help(self):
-        return show_document(self,'John no CTF','Ferramenta: John the Ripper, para hashes locais.',
-            '1. Clique em Carregar exemplo para preencher Colar hash e selecionar uma lista de quatro palavras.\n'
-            '2. Para testar seu próprio hash, cole-o ou selecione um arquivo. Selecione uma lista com uma candidata por linha.\n'
-            '3. Deixe Formato em branco para detecção automática. O exemplo começa com $6$, de SHA-512 crypt.\n'
-            '4. Clique em Iniciar. Se o John precisar ser instalado, conclua a instalação e clique novamente.\n'
-            '5. Aguarde o resultado em destaque. A senha do exemplo é caderno42.\n'
-            '6. No site do CTF, envie CTF{caderno42}. Para outra missão, use a senha encontrada no lugar desse texto.\n'
-            '7. Você também pode criar candidatas no Gerador de listas e selecionar o TXT aqui. Ver comando / código permite usar o John pelo terminal.')
+        from ctf_manual import open_ctf_manual
+
+        return open_ctf_manual(self, 'John the Ripper')
 
     def show_code(self):
         return show_document(self,'John no terminal',

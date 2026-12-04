@@ -37,7 +37,7 @@ class GdbTerminal(tk.Toplevel):
         ttk.Label(frame, text='Terminal interativo · GDB',
                   font=('TkDefaultFont', 14, 'bold')).pack(anchor='w')
         ttk.Label(frame,
-                  text=f'Arquivo ELF: {self.binary}\nCtrl+D abre a ajuda DeepSeek com a saída deste terminal. O programa só roda quando você clicar Executar ou digitar run.',
+                  text=f'Arquivo ELF: {self.binary}\nO programa só roda quando você clicar Executar ou digitar run.',
                   wraplength=1000, justify='left').pack(anchor='w', pady=(4, 7))
         ttk.Label(frame, textvariable=self.candidate, font=('TkDefaultFont', 12, 'bold')).pack(anchor='w', pady=(0, 6))
         self.output = ScrolledText(frame, wrap='word', state='disabled', height=24,

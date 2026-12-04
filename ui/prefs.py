@@ -15,12 +15,16 @@ def carregar(path: Path) -> dict:
 
 
 def salvar(path: Path, data: dict) -> None:
+    salvar_texto(path, json.dumps(data, ensure_ascii=False, indent=2))
+
+
+def salvar_texto(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, name = tempfile.mkstemp(dir=path.parent, prefix=f'.{path.name}.')
     temp = Path(name)
     try:
         with os.fdopen(fd, 'w', encoding='utf-8') as stream:
-            json.dump(data, stream, ensure_ascii=False, indent=2)
+            stream.write(text)
         temp.replace(path)
     finally:
         temp.unlink(missing_ok=True)

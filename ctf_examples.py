@@ -21,6 +21,27 @@ CAPTURE_EXERCISES = {
                       'Leia o fluxo TCP 0. Identifique a requisição e procure a flag no corpo da resposta.'),
 }
 
+NETWORK_EXERCISES = {
+    'Mapa da captura': (
+        'Visão geral', 'Identifique quais protocolos aparecem e em que ordem.',
+        'DNS nos quadros 1 e 2, abertura TCP nos quadros 3 a 5 e troca HTTP nos quadros 6 e 7.',
+    ),
+    'Nomes consultados no DNS': (
+        'DNS', 'Encontre o nome consultado que termina em .ctf.test e anote o quadro.',
+        'pacoteazul.ctf.test, no quadro 2. O quadro 1 consulta www.lab.test.',
+    ),
+    'Conexão TCP ao servidor': (
+        'TCP', 'Localize SYN, SYN/ACK e ACK. Anote IP e porta do servidor.',
+        'Os quadros 3 a 5 abrem a conexão de 192.0.2.10:51000 para 192.0.2.20:80.',
+    ),
+    'Requisição e resposta HTTP': (
+        'HTTP', 'Identifique o caminho requisitado, o status e a flag no corpo da resposta.',
+        'GET /relatorio no quadro 6. A resposta 200 OK no quadro 7 contém CTF{http_em_claro}. '
+        'Em Wireshark, clique no quadro 7 e escolha Seguir → Fluxo TCP.',
+    ),
+}
+
+
 READING_EXERCISES = {
     'ports': {
         'IP e serviço': 'Inventário simulado\n192.0.2.20  80/tcp open  HTTP\n192.0.2.21  53/udp open  DNS\n\nQual IP oferece HTTP? 192.0.2.20.',
@@ -112,6 +133,18 @@ class CtfExamples:
             assets = Path(__file__).resolve().parent / 'assets' / 'ctf'
             for name in ('trafego.pcap', 'cartao.png', 'acesso.log', 'resposta.http.txt'):
                 shutil.copyfile(assets / name, root / name)
+            flag_dir = root / 'flags' / 'evidencia'
+            flag_dir.mkdir(parents=True)
+            (flag_dir / 'flag.txt').write_text('PMRJ{exemplo_local}\n', encoding='utf-8')
+            (root / 'rotas.html').write_text(
+                '<a href="/relatorio">Relatório</a>\n'
+                '<form method="post" action="/busca"><input name="termo"></form>\n',
+                encoding='utf-8')
+            (root / 'sitemap.xml').write_text(
+                '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
+                '<url><loc>https://escola.test/relatorio</loc></url>'
+                '<url><loc>https://escola.test/materiais</loc></url></urlset>',
+                encoding='utf-8')
             (root / 'senhas.txt').write_text('aluno123\nlab2025\nrede2026\nsenha000\n', encoding='utf-8')
             (root / 'palavras.txt').write_text('exame123\ncaderno42\nfaculdade\nterminal1\n', encoding='utf-8')
             (root / 'eventos_exemplo.log').write_text(

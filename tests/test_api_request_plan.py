@@ -2,11 +2,27 @@ import json
 import tempfile
 import threading
 import unittest
+from http.client import IncompleteRead
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
-from api_probe import main, request_plan
+from api_probe import main, probe, request_plan
+
+
+class ProbeTests(unittest.TestCase):
+    def test_interrupted_response_preserves_status_and_reports_error(self):
+        opener = MagicMock()
+        response = opener.open.return_value
+        response.code = 200
+        response.headers = {'Content-Type': 'application/json'}
+        response.read.side_effect = IncompleteRead(b'{')
+
+        result = probe(opener, 'http://127.0.0.1/', 'POST', {}, 2, b'{}')
+
+        self.assertEqual(result['status'], 200)
+        self.assertEqual(result['assessment'], 'resposta HTTP inválida ou interrompida')
+        response.__exit__.assert_called_once()
 
 
 class RequestPlanTests(unittest.TestCase):

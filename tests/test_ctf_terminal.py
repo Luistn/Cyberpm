@@ -80,7 +80,10 @@ class HelpWindowTests(unittest.TestCase):
         self.root.destroy()
 
     def test_all_navigation_buttons_are_colored_and_select_panes(self):
-        self.assertEqual(len(self.window.nav_buttons),8)
+        self.assertEqual(len(self.window.nav_buttons), 18)
+        self.assertIn('Rede', self.window.nav_buttons)
+        self.assertIn('Links e sitemaps', self.window.nav_buttons)
+        self.assertIn('Guias', self.window.nav_buttons)
         styles = ttk.Style(self.root)
         for title,button in self.window.nav_buttons.items():
             button.invoke()
@@ -91,12 +94,35 @@ class HelpWindowTests(unittest.TestCase):
             for other_title, other_button in self.window.nav_buttons.items():
                 if other_title != title:
                     self.assertEqual(other_button.cget('style'), 'CtfNav.TButton')
-            self.assertIn('1.',TOOL_GUIDES[title][1])
+            self.assertTrue(TOOL_GUIDES[title][1].strip())
             description,code = self.window.terminal_preview()
             self.assertTrue(description)
+            self.assertEqual(self.window.code_button.master, self.window.tab_frames[title])
+            self.assertFalse(self.window.code_button.instate(['disabled']))
             self.assertTrue(code)
         self.assertNotEqual(styles.lookup('CtfInfo.TButton', 'background'),
                             styles.lookup('CtfNav.TButton', 'background'))
+
+    def test_selecting_example_loads_and_runs_the_network_exercise(self):
+        def descendants(parent):
+            for child in parent.winfo_children():
+                yield child
+                yield from descendants(child)
+
+        combo = next(widget for widget in descendants(self.window.tab_frames['Rede'])
+                     if isinstance(widget, ttk.Combobox) and 'Nomes consultados no DNS' in widget['values'])
+        combo.set('Nomes consultados no DNS')
+        raw = '2\teth:ip:udp:dns\tStandard query A pacoteazul.ctf.test\t\t\t\t\n'
+        with patch('ctf_autosolve.run_tool', return_value=raw) as tool, \
+                patch.object(self.window, 'local', side_effect=lambda callback, **kwargs:
+                             self.window.explain(callback())):
+            combo.event_generate('<<ComboboxSelected>>')
+        self.assertEqual(self.window.network_profile.get(), 'DNS')
+        self.assertIn('dns', tool.call_args.args[0])
+        output = self.window.output.get('1.0', 'end')
+        self.assertIn('Pergunta:', output)
+        self.assertIn('Resposta esperada: pacoteazul.ctf.test', output)
+        self.assertIn('Standard query', output)
 
     def test_tooltip_shows_tool_and_disappears(self):
         tip = HoverTip(self.window.nav_buttons['Capturas'],'TShark / Wireshark')
@@ -138,8 +164,13 @@ class HelpWindowTests(unittest.TestCase):
             try:
                 module = 'john_window' if kind is JohnWindow else 'hydra_window'
                 with patch(module+'.show_document') as show:
-                    window.show_help()
-                    self.assertIn('1.',show.call_args.args[3])
+                    if kind is JohnWindow:
+                        with patch('ctf_manual.open_ctf_manual') as manual:
+                            window.show_help()
+                        manual.assert_called_once_with(window, 'John the Ripper')
+                    else:
+                        window.show_help()
+                        self.assertIn('1.',show.call_args.args[3])
                     window.show_code()
                     self.assertIn('john' if kind is JohnWindow else 'hydra',show.call_args.args[3])
             finally:

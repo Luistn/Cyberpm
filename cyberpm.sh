@@ -114,6 +114,9 @@ ok(){ printf '%s[✓]%s %s\n' "$GR" "$R" "$*"; }
 warn(){ printf '%s[!]%s %s\n' "$YL" "$R" "$*"; }
 erro(){ printf '%s[x]%s %s\n' "$RD" "$R" "$*"; }
 have(){ command -v "$1" >/dev/null 2>&1; }
+tls_command(){
+  command -v testssl.sh || command -v testssl
+}
 replay_text(){
   local arg quoted result='' name
   [[ "${LD_PRELOAD:-}" != *proxychains* ]] || result='proxychains4 '
@@ -1186,6 +1189,10 @@ phase_16(){
 # ═══════════════════════════ FASE 11 · INVENTÁRIO LOGIN ═════════════════════
 phase_17(){
   hdr "FASE 11 · Inventário de logins"
+  if [[ ! -r "$OUT/04_crawl/urls.txt" ]]; then
+    warn "Inventário de logins inconclusivo: lista de URLs da fase 4 indisponível."
+    return 5
+  fi
   local f="$OUT/17_logins"; mkdir -p "$f"
   grep -iE 'login|signin|auth|session' "$OUT/04_crawl/urls.txt" 2>/dev/null | sort -u > "$f/logins.txt" || true
   info "Páginas de login: $(wc -l <"$f/logins.txt" 2>/dev/null || echo 0)"
@@ -1332,8 +1339,7 @@ phase_26(){
   else
     warn "Cabeçalhos: HTTP $code; resposta não aproveitada para achados de cabeçalhos ausentes. Revisar resposta da aplicação."
   fi
-  have testssl.sh && tls_tool=testssl.sh
-  [[ -n "$tls_tool" ]] || { have testssl && tls_tool=testssl; }
+  tls_tool=$(tls_command) || tls_tool=''
   if [[ -n "$tls_tool" && "$SCHEME" == https && "$MODE" != rapido ]]; then
     rm -f "$f/testssl.json"
     bounded_tool 120 "$f/testssl" "$tls_tool" --quiet --warnings batch --protocols --server-defaults --jsonfile "$f/testssl.json" "$BASE" || true
@@ -1484,6 +1490,7 @@ missing_installations(){
     tool="${pair%%:*}"; pkg="${pair#*:}"
     [[ "$tool" != npm ]] || ! have retire || continue
     if ! have "$tool"; then
+      if [[ "$tool" == testssl ]] && tls_command >/dev/null; then continue; fi
       printf '%s (pacote %s)\n' "$tool" "$pkg"
       [[ -z "$(tool_go_module "$tool")" ]] || may_need_go=1
     fi
@@ -1525,7 +1532,10 @@ install_missing_tools(){
   for pair in "${pairs[@]}"; do
     tool="${pair%%:*}"; pkg="${pair#*:}"
     [[ "$tool" != npm ]] || ! have retire || continue
-    if have "$tool"; then printf '%s\tINSTALADO\n' "$tool" >> "$f/status.tsv"; continue; fi
+    if have "$tool" || { [[ "$tool" == testssl ]] && tls_command >/dev/null; }; then
+      printf '%s\tINSTALADO\n' "$tool" >> "$f/status.tsv"
+      continue
+    fi
     if ((DO_INSTALL==0)); then warn "$tool ausente (instalação desativada)"; printf '%s\tAUSENTE\n' "$tool" >> "$f/status.tsv"; continue; fi
     if ! have apt-get || ((privilege==0)); then
       warn "$tool ausente: apt/privilégio indisponível; no Kali execute sudo -v antes de abrir a interface"
@@ -1770,8 +1780,16 @@ run_target(){
       phase_state=parcial_fonte_externa
     elif ((phase_id == 16 && phase_rc == 4)); then
       phase_state=parcial_evidencias
+    elif ((phase_id == 11 && phase_rc == 5)); then
+      phase_state=evidencia_ausente
     elif ((phase_rc != 0)); then
       phase_state=erro_ou_parcial
+    else
+      case "$phase_id" in
+        11|18|23|24|27) phase_state=inventario;;
+        25) phase_state=heuristica;;
+        28|29) phase_state=manual;;
+      esac
     fi
     printf '%s\t%s\t%s\t%s\n' "$phase_id" "$phase_rc" "$((SECONDS-phase_start))" "$phase_state" >> "$OUT/fases_status.tsv"
     if ((phase_rc != 0 && phase_rc != 3)); then
