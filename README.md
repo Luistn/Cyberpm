@@ -151,7 +151,7 @@ Os botões de ajuda `?` usam tamanho compacto; as demais ferramentas ficam organ
 seção **AÇÕES**.
 
 ```bash
-cyberpm                                  # atualiza automaticamente e abre a interface
+cyberpm                                  # abre a interface
 cyberpm open                             # abre a interface gráfica
 cyberpm --h                              # exibe a ajuda
 cyberpm --versao                         # exibe a versão instalada
@@ -184,7 +184,7 @@ A integração é opcional. O tutorial completo está em **[docs/TELEGRAM.md](do
 
 As versões oficiais são publicadas em: **https://github.com/Luistn/Cyberpm/releases**.
 
-Ao abrir pelo comando `cyberpm`, o programa consulta a última release oficial. **Quando houver uma nova versão, informa, instala automaticamente e reinicia o programa. Isso requer uma instalação clonada pelo Git, na branch main, com origin oficial e sem alterações locais no código. Configurações em ~/.config/cyberpm e resultados em cyberpm-out são preservados.** Em instalações anteriores à v1.2.0, a primeira atualização ainda usa a confirmação existente: responda `s` e abra novamente.
+Para consultar e instalar a última release oficial, execute `cyberpm --atualizar`. A instalação automática da release requer um clone Git na branch main, com origin oficial e sem alterações locais no código.
 
 Para que a verificação funcione, o arquivo `update_config.json` do projeto deve conter:
 
@@ -449,7 +449,7 @@ Em falhas/timeouts, procure `REPRODUZIR` no log para copiar o comando. Execute n
 
 ## Abertura e relatórios na v1.4.5
 
-O comando `cyberpm` verifica a release oficial e instala automaticamente uma versão nova antes de abrir a interface. O terminal não imprime ASCII automaticamente. `--sem-verificar-atualizacao` permite pular a consulta nesta execução, e `--banner` continua sendo uma opção explícita para mostrar a arte. Ajuda e versão não consultam a rede.
+O comando `cyberpm` abre a interface sem consultar a rede. Use `--atualizar` para buscar uma nova versão oficial e `--banner` para mostrar a arte no terminal.
 
 A consulta usa a API oficial com timeout de 8 segundos; se falhar, tenta a página oficial da release. Falhas são mostradas no terminal. Instalação sem Git, alterações locais e histórico divergente continuam impedindo a atualização para preservar os arquivos do usuário; nenhuma alteração local é descartada automaticamente.
 

@@ -1,5 +1,6 @@
 # Em desenvolvimento
 
+- O comando `cyberpm` abre a interface sem consultar o GitHub. A atualização é iniciada com `--atualizar`.
 - O botão CTF abre a análise offline de arquivos, ZIPs, pastas e texto.
 
 # v1.7.46
