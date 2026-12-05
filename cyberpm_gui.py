@@ -605,26 +605,20 @@ class Cyberpm:
         ttk.Checkbutton(c,text='Usar proxychains na auditoria web',variable=self.use_proxychains,command=self.save_prefs).grid(row=2,column=0,columnspan=2,sticky='w',pady=(8,0))
 
     def open_ctf(self):
-        from ctf_offline import OfflineCtfWindow
+        from ctf_window import CtfWindow
 
         window = getattr(self, 'ctf_window', None)
         if window is None or not window.winfo_exists():
-            window = self.ctf_window = OfflineCtfWindow(self.root)
-        window.deiconify()
-        window.lift()
-        return window
-
-    def open_ctf_assistant(self):
-        from ctf_window import CtfWindow
-
-        window = getattr(self, 'ctf_full_window', None)
-        if window is None or not window.winfo_exists():
-            window = self.ctf_full_window = CtfWindow(
+            window = self.ctf_window = CtfWindow(
                 self.root,
                 tools={'John': self.open_john, 'Hydra': self.open_hydra}
             )
         window.deiconify()
         window.lift()
+        return window
+
+    def open_ctf_assistant(self):
+        window = self.open_ctf()
         window.after_idle(window.show_assistant_menu)
 
     def open_ctf_manual(self, _event=None):
