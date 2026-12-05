@@ -59,6 +59,8 @@ TOOLS = {
 
 
 def have(name):
+    if name == 'testssl.sh':
+        return any(shutil.which(command) is not None for command in ('testssl.sh', 'testssl'))
     return shutil.which(name) is not None
 
 

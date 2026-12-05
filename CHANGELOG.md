@@ -1,3 +1,9 @@
+# v1.7.46
+
+- Instalação do comando `cyberpm` com configuração opcional do PATH.
+- Inventário de ativos salvos e gravação atômica dos relatórios e das preferências.
+- Diagnósticos de HTTP e guias de análise de evidências com exemplos.
+
 # v1.7.45
 
 - Guia offline reorganizado com comandos para analisar evidências locais.

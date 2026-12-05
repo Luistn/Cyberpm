@@ -1,16 +1,13 @@
 """CTF workstation for local evidence and explicit tool runs."""
 import binascii
-import json
 import os
-import tempfile
 from pathlib import Path
 import queue
 import re
 import shutil
 import threading
-import time
 import tkinter as tk
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog, messagebox, simpledialog, ttk
 from tkinter.scrolledtext import ScrolledText
 from urllib.parse import unquote, urlsplit
 from terminal_view import configure_terminal, insert_terminal
@@ -18,26 +15,27 @@ import webbrowser
 import zipfile
 
 import ctf_autosolve
-from deepseek_assistant import DeepSeekAssistant, load_config
 from system_clipboard import write_text
 
-from ctf_tools import (FLAG_PATTERN, encoding_operation, analyze_ctf_text, capture_command, ctf_lab_address_url, file_report,
-                       local_evidence_guide, local_file,
+from ctf_tools import (EXAM_FLAG_PREFIXES, FLAG_PATTERN, encoding_operation, analyze_ctf_text, evidence_suggestions,
+                       capture_command, ctf_lab_address_url, file_report,
+                       local_evidence_guide, local_file, NETWORK_FILTERS, network_capture_command, network_capture_report,
                        log_report, object_access_review, read_http_evidence, target_url, transform, web_command,
                        generate_wordlist, save_wordlist, nmap_command, http_file_report,
-                       replace_query, dynamic_xor_report, solve_local_ctf)
-from ctf_help import (ACTION_TOOLS, TOOL_GUIDES, HoverTip, conversion_script, logs_script,
+                       replace_query, dynamic_xor_report, flag_folder_report, hash_format_report, html_route_report,
+                       sitemap_route_report, pdf_guide_report, deepseek_flag_report,
+                       extract_hashes, read_hash_text, http_check_command, mail_transport_command, sha_text_report,
+                       virtualbox_inventory_report, published_links_report, load_ctf_api_key, save_ctf_api_key)
+from ctf_help import (ACTION_TOOLS, TOOL_GUIDES,
+                      HoverTip, conversion_script, logs_script,
                       shell_command, show_document, wordlist_script)
-from ctf_examples import CAPTURE_EXERCISES, READING_EXERCISES, CtfExamples
+from ctf_examples import CAPTURE_EXERCISES, NETWORK_EXERCISES, READING_EXERCISES, CtfExamples
 from ctf_importer import ctf_lab_challenge_url, import_ctf_lab_results, is_ctf_lab_url
 from ctf_gdb_terminal import GdbTerminal
 from ctf_theme import configure_ctf_styles
 from sherlock_window import run_process
 from study_lists import open_study_lists
 from system_install import package_install_command
-
-
-AI_SETTINGS = Path.home() / '.config' / 'cyberpm' / 'ctf.json'
 
 
 class CtfWindow(tk.Toplevel):
@@ -47,19 +45,46 @@ class CtfWindow(tk.Toplevel):
         self.examples = CtfExamples()
         self.tool_actions = tools or {}
         self.title('CTF · ferramentas e estudo')
-        self.geometry('1280x900')
-        self.minsize(1000, 720)
+        width = min(1280, self.winfo_screenwidth() - 32)
+        height = min(900, self.winfo_screenheight() - 80)
+        self.geometry(f'{width}x{height}')
+        self.minsize(min(760, width), min(500, height))
         self.events = queue.Queue()
         self.stop_event = threading.Event()
         self.busy = False
         self.import_guides = {}
+        self.fit_tab_job = None
         self.analysis_trace = ''
         self.buttons = []
-        self.status = tk.StringVar(value='Os resultados da análise aparecem aqui.')
+        self.status = tk.StringVar(value='Abra uma evidência ou escolha uma aba para praticar.')
         self.solver_result = None
-        self.solver_source = None
-        self.ai_attempted = False
-        self.solver_route = None
+        toolbar = ttk.Frame(self)
+        toolbar.pack(fill='x', padx=10, pady=(8, 0))
+        self.assistant_button = ttk.Button(toolbar, text='✦', width=3, command=self.show_assistant_menu,
+                                           style='CtfInfo.TButton')
+        self.assistant_button.pack(side='right', anchor='n', padx=(6, 0), pady=2)
+        HoverTip(self.assistant_button, 'Assistente do CTF')
+        self.assistant_menu = tk.Menu(self, tearoff=False)
+        self.assistant_menu.add_command(label='Colar enunciado…', command=self.show_ctf_clues)
+        self.assistant_menu.add_command(label='Abrir arquivo da evidência…', command=self.choose_ctf_to_solve)
+        self.assistant_menu.add_command(label='Configurar chave da API…', command=self.configure_deepseek)
+        self.assistant_menu.add_command(label='Conferir flags no texto com a API', command=self.analyze_pasted_text_deepseek)
+        self.assistant_menu.add_separator()
+        self.assistant_menu.add_command(label='Como usar', command=lambda: self.show_full_guide('Guias'))
+        sources = ttk.Frame(toolbar)
+        sources.pack(side='left', fill='x', expand=True)
+        sources.columnconfigure((0, 1, 2), weight=1, uniform='sources')
+        for index, (label, command) in enumerate((
+            ('Colar enunciado…', self.show_ctf_clues),
+            ('Ler roteiro PDF…', self.choose_pdf_guide),
+            ('Arquivo ou ZIP…', self.choose_ctf_to_solve),
+            ('Pasta…', lambda: self.choose_ctf_to_solve(folder=True)),
+            ('Opções de importação…', self.open_importer),
+        )):
+            row, column = divmod(index, 3)
+            ttk.Button(sources, text=label, command=command, style='CtfNav.TButton').grid(
+                row=row, column=column, sticky='ew', padx=2, pady=2)
+
         panes = ttk.Panedwindow(self, orient='horizontal')
         panes.pack(fill='both', expand=True, padx=10, pady=10)
         left = ttk.Frame(panes, padding=(0, 0, 8, 0))
@@ -90,69 +115,62 @@ class CtfWindow(tk.Toplevel):
             self.bind(sequence, scroll_tools, add='+')
 
         def initialize_split(event):
-            if event.width >= 940:
-                panes.sashpos(0, max(500, int(event.width * .46)))
+            if event.width > 1:
+                panes.sashpos(0, int(event.width * .46))
                 panes.unbind('<Configure>', split_binding)
 
         split_binding = panes.bind('<Configure>', initialize_split)
-        sources = ttk.LabelFrame(main, padding=8)
-        source_title = ttk.Frame(sources)
-        ttk.Label(source_title, text='Abrir desafio').pack(side='left')
-        self.ai_indicator = ttk.Label(source_title, font=('TkDefaultFont', 7))
-        self.ai_indicator.pack(side='left', padx=(4, 0))
-        sources.configure(labelwidget=source_title)
-        self.ai_auto = tk.BooleanVar(value=self.load_ai_setting())
-        self.ai_keys = ('', 0, 0.0)
-        self.update_ai_indicator()
-        sources.pack(fill='x', pady=(0, 10))
-        sources.columnconfigure((0, 1), weight=1, uniform='sources')
-        for index, (label, command) in enumerate((
-            ('Colar enunciado…', self.show_ctf_clues),
-            ('Abrir arquivo ou ZIP…', self.choose_ctf_to_solve),
-            ('Abrir pasta…', lambda: self.choose_ctf_to_solve(folder=True)),
-            ('Importar CTF externo…', self.open_importer),
-        )):
-            ttk.Button(sources, text=label, command=command).grid(
-                row=index // 2, column=index % 2, sticky='ew', padx=3, pady=3)
-
         tools = ttk.LabelFrame(main, text='Ferramentas do CTF', padding=8)
         tools.pack(fill='x', expand=False)
-        navigation = ttk.Frame(tools)
-        navigation.pack(fill='x', pady=(0, 8))
-        navigation.columnconfigure((1, 2, 3, 4), weight=1, uniform='ctf-tabs')
+        navigation = ttk.Frame(self)
+        navigation.pack(before=panes, fill='x', padx=10, pady=(4, 0))
+        navigation.columnconfigure(tuple(range(6)), weight=1, uniform='ctf-tabs')
         self.nav_buttons = {}
         self.tab_frames = {}
         self.tool_summary = tk.StringVar()
         help_bar = ttk.Frame(tools)
         help_bar.pack(fill='x', pady=(0, 6))
-        ttk.Button(help_bar, text='Como usar esta aba', style='CtfInfo.TButton',
+        ttk.Button(help_bar, text='Guia da aba', style='CtfInfo.TButton',
                    command=self.show_help).pack(side='left', padx=(0, 6))
-        ttk.Button(help_bar, text='Ver comando', style='CtfInfo.TButton',
-                   command=self.show_code).pack(side='left')
+        self.command_buttons = {}
         ttk.Label(tools, textvariable=self.tool_summary, wraplength=420, justify='left').pack(anchor='w', pady=(0, 6))
         ttk.Style(self).layout('Ctf.TNotebook.Tab', [])
         notebook = ttk.Notebook(tools, style='Ctf.TNotebook')
         self.notebook = notebook
         notebook.pack(fill='x')
-        sections = (
-            ('Evidências', (('Arquivos', self.file_tab), ('Codificação', self.decode_tab),
-                            ('Capturas', self.capture_tab), ('Logs', self.logs_tab))),
-            ('Rede', (('Web e sessão', self.web_tab), ('Portas', self.ports_tab))),
-            ('Estudo', (('Gerador de listas', self.wordlist_tab), ('Ferramentas locais', self.guide_tab))),
+        pages = (
+            ('Arquivos', 'Arquivos', self.file_tab),
+            ('Codificação', 'Criptografia', self.decode_tab),
+            ('Logs', 'Logs', self.logs_tab),
+            ('Capturas', 'Capturas', self.capture_tab),
+            ('Rede', 'Protocolos', self.network_tab),
+            ('Correio e TLS', 'Correio e TLS', self.mail_transport_tab),
+            ('Portas', 'Portas', self.ports_tab),
+            ('Web e sessão', 'Web e sessão', self.web_tab),
+            ('Cliente HTTP', 'Cliente HTTP', self.http_client_tab),
+            ('Revisão IDOR/BOLA', 'IDOR/BOLA', self.access_review_tab),
+            ('Links e sitemaps', 'Links e XML', self.links_tab),
+            ('Hashes', 'Hashes', self.hashes_tab),
+            ('Escalada de privilégios', 'Privilégios', self.privilege_lab_tab),
+            ('Gerador de listas', 'Listas', self.wordlist_tab),
+            ('John', 'John', lambda tab: self.audit_tool_tab(tab, 'John')),
+            ('Hydra', 'Hydra', lambda tab: self.audit_tool_tab(tab, 'Hydra')),
+            ('Ferramentas locais', 'Ferramentas', self.guide_tab),
+            ('Guias', 'Guias', self.mission_guide_tab),
         )
-        for row, (section, pages) in enumerate(sections):
-            ttk.Label(navigation, text=section).grid(row=row, column=0, sticky='w', padx=(0, 6))
-            for column, (title, builder) in enumerate(pages, start=1):
-                tab = ttk.Frame(notebook, padding=8)
-                notebook.add(tab, text=title)
-                builder(tab)
-                button = ttk.Button(navigation, text=title, style='CtfNav.TButton',
-                                    command=lambda name=title: self.select_tab(name))
-                span = 2 if len(pages) == 2 else 1
-                button.grid(row=row, column=1+(column-1)*span, columnspan=span,
-                            sticky='ew', padx=2, pady=2)
-                self.nav_buttons[title] = button
-                self.tab_frames[title] = tab
+        for index, (title, label, builder) in enumerate(pages):
+            tab = ttk.Frame(notebook, padding=8)
+            notebook.add(tab, text=title)
+            command_button = ttk.Button(tab, text='Ver comando', style='CtfInfo.TButton', command=self.show_code)
+            command_button.pack(anchor='w', pady=(0, 6))
+            self.command_buttons[title] = command_button
+            builder(tab)
+            button = ttk.Button(navigation, text=label, style='CtfNav.TButton',
+                                command=lambda name=title: self.select_tab(name))
+            row, column = divmod(index, 6)
+            button.grid(row=row, column=column, sticky='ew', padx=2, pady=2)
+            self.nav_buttons[title] = button
+            self.tab_frames[title] = tab
         self.notebook.bind('<<NotebookTabChanged>>', self.tab_changed)
         self.notebook.bind('<<NotebookTabChanged>>', lambda event: canvas.yview_moveto(0), add='+')
         self.select_tab('Arquivos')
@@ -163,16 +181,17 @@ class CtfWindow(tk.Toplevel):
         self.trace_button = ttk.Button(terminal_bar, text='Passos da análise', style='CtfInfo.TButton',
                                        command=self.show_analysis_trace, state='disabled')
         self.trace_button.pack(side='right', padx=6)
+        ttk.Label(terminal, text='Formato da prova: PMERJ{...}').pack(anchor='w', pady=(0, 4))
         result_actions = ttk.Frame(terminal)
         result_actions.pack(fill='x', pady=(0, 8))
         self.stop_button = ttk.Button(result_actions, text='Parar', style='CtfStop.TButton',
                                       command=self.stop_event.set, state='disabled')
         self.stop_button.pack(side='left', padx=(0, 6))
-        ttk.Button(result_actions, text='Evidência importada', style='CtfInfo.TButton',
-                   command=self.show_import_guide).pack(side='left')
-        self.steps_frame = ttk.LabelFrame(terminal, text='Repetir na ferramenta', padding=6)
+        self.import_guide_button = ttk.Button(result_actions, text='Roteiro da evidência',
+                                               style='CtfInfo.TButton', command=self.show_import_guide)
+        self.import_guide_button.pack(side='left')
+        self.update_import_guide_button()
         self.flag_item = None
-        self.solver_files = {}
         self.flag_card = ttk.LabelFrame(terminal, text='Candidata a flag', padding=8)
         self.flag_value = tk.StringVar()
         self.flag_source = tk.StringVar()
@@ -181,7 +200,7 @@ class CtfWindow(tk.Toplevel):
         ttk.Entry(flag_row, textvariable=self.flag_value, state='readonly',
                   font=('TkFixedFont', 15, 'bold')).pack(side='left', fill='x', expand=True)
         ttk.Button(flag_row, text='Copiar', command=self.copy_flag).pack(side='left', padx=6)
-        ttk.Button(flag_row, text='Abrir no site', command=self.open_flag_site).pack(side='left')
+
         ttk.Label(self.flag_card, textvariable=self.flag_source, wraplength=470).pack(anchor='w', pady=(6, 0))
         ttk.Label(terminal, textvariable=self.status, wraplength=470).pack(anchor='w',pady=(0,6))
         self.output = ScrolledText(terminal, wrap='word', state='disabled', height=12, width=48)
@@ -197,21 +216,19 @@ class CtfWindow(tk.Toplevel):
         self.output.pack(fill='both', expand=True)
         self.clues_panel = ttk.LabelFrame(terminal, text='Enunciado ou pistas', padding=6)
         self.clues_input = tk.Text(self.clues_panel, height=4, wrap='word')
-        self.clues_input.pack(fill='x')
+        self.clues_panel.columnconfigure(0, weight=1)
+        self.clues_input.grid(row=0, column=0, columnspan=2, sticky='ew')
         ttk.Button(self.clues_panel, text='Analisar localmente', style='CtfRun.TButton',
-                   command=self.analyze_pasted_text).pack(side='left', pady=(5, 0))
-        send_clues = ttk.Button(self.clues_panel, text='✦', style='CtfAssistant.TButton',
-                                command=lambda: self.open_ctf_assistant(
-                                    clues=self.clues_input.get('1.0', 'end-1c')))
-        send_clues.pack(side='left', padx=(6, 0), pady=(5, 0))
-        HoverTip(send_clues, 'Enviar pistas ao assistente')
-        ttk.Button(self.clues_panel, text='Ocultar', command=self.clues_panel.pack_forget).pack(side='left', padx=6, pady=(5, 0))
-        for sequence in ('<Control-d>', '<Control-D>'):
-            self.bind(sequence, self.open_ai_terminal)
-        for sequence in ('<Control-l>', '<Control-L>'):
-            self.bind(sequence, self.open_ai_credentials)
+                   command=self.analyze_pasted_text).grid(row=1, column=0, sticky='ew', pady=(5, 0))
+        ttk.Button(self.clues_panel, text='Ocultar', command=self.clues_panel.pack_forget).grid(
+            row=1, column=1, sticky='ew', padx=(6, 0), pady=(5, 0))
+        ttk.Button(self.clues_panel, text='Abrir arquivo…',
+                   command=self.choose_ctf_to_solve).grid(row=2, column=0, sticky='ew', pady=(5, 0))
+        ttk.Button(self.clues_panel, text='Exemplo de enunciado',
+                   command=self.load_clues_example).grid(row=2, column=1, sticky='ew', padx=(6, 0), pady=(5, 0))
+        self.bind('<Control-Alt-d>', self.configure_deepseek)
+        self.clues_input.bind('<Control-Return>', self.analyze_pasted_text_deepseek)
         self.bind('<Control-Shift-v>', self.paste_evidence)
-        self.bind('<KeyPress>', self.ai_shortcut, add='+')
         self.register_drop()
         self.poll_id = self.after(50, self.poll)
         self.protocol('WM_DELETE_WINDOW', self.close)
@@ -280,140 +297,74 @@ class CtfWindow(tk.Toplevel):
             self.status.set(str(exc))
         return 'break'
 
-    @staticmethod
-    def load_ai_setting():
-        try:
-            data = json.loads(AI_SETTINGS.read_text(encoding='utf-8'))
-            return isinstance(data, dict) and data.get('ai_auto') is True
-        except (OSError, ValueError):
-            return False
-
-    def ai_shortcut(self, event):
-        if event.widget.winfo_class() in {'Entry', 'TEntry', 'Text', 'TCombobox', 'Spinbox', 'TSpinbox'}:
-            self.ai_keys = ('', 0, 0.0)
-            return
-        key = event.char
-        if key not in {'1', '2', '3'} or event.state & 0xC:
-            self.ai_keys = ('', 0, 0.0)
-            return
-        previous, count, last = self.ai_keys
-        now = time.monotonic()
-        count = count + 1 if previous == key and now - last <= 1 else 1
-        self.ai_keys = (key, count, now) if count < 3 else ('', 0, 0.0)
-        if count == 3:
-            if key == '3':
-                self.resolve_with_ai()
-            else:
-                self.set_ai_enabled(key == '1')
-        return 'break'
-
-    def update_ai_indicator(self):
-        self.ai_indicator.configure(text='●', foreground='#22c55e' if self.ai_auto.get() else '#ef4444')
-
-    def set_ai_enabled(self, enabled):
-        self.ai_auto.set(enabled)
-        self.update_ai_indicator()
-        temporary = None
-        try:
-            AI_SETTINGS.parent.mkdir(parents=True, exist_ok=True)
-            with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=AI_SETTINGS.parent,
-                                             delete=False) as handle:
-                temporary = Path(handle.name)
-                json.dump({'ai_auto': self.ai_auto.get()}, handle)
-            os.replace(temporary, AI_SETTINGS)
-        except OSError as exc:
-            if temporary is not None:
-                temporary.unlink(missing_ok=True)
-            self.status.set(f'Não foi possível salvar a preferência de IA: {exc}')
-            return
-        if self.ai_auto.get() and self.solver_result and not self.busy:
-            self.maybe_consult_ai()
-
-    def open_ai_terminal(self, _event=None, *, credentials=False):
-        from ctf_import_window import EVIDENCE_AI_PROMPT
-
-        window = getattr(self, 'ai_terminal', None)
-        if window is None or not window.winfo_exists():
-            window = self.ai_terminal = DeepSeekAssistant(
-                self, self.ai_terminal_context, system_prompt=EVIDENCE_AI_PROMPT)
-        if credentials:
-            window.focus_api_key()
-        else:
-            window.focus_prompt()
-        return 'break' if _event is not None else window
-
-    def open_ai_credentials(self, event=None):
-        return self.open_ai_terminal(event, credentials=True)
-
-    def ai_terminal_context(self):
-        selection = self.output.tag_ranges('sel')
-        output = self.output.get(*selection) if selection else self.output.get('1.0', 'end-1c')[-18000:]
-        return ctf_autosolve.redact(f'Aba: {self.current_tab}\n{output}')
-
     def show_ctf_clues(self, _event=None):
         self.clues_panel.pack(fill='x', pady=(0, 6), before=self.output)
         self.clues_input.focus_set()
         return 'break'
 
     def analyze_pasted_text(self):
-        text = self.clues_input.get('1.0', 'end-1c')
-        self.local(lambda: analyze_ctf_text(text))
-
-    def open_ctf_assistant(self, *, clues=None):
         if self.busy:
             return
-        from ctf_import_window import analyze_evidence, load_config, request_zip_password
+        text = self.clues_input.get('1.0', 'end-1c')
+        tabs = list(dict.fromkeys(tab for tab, _ in evidence_suggestions(text)))
+        if len(tabs) == 1:
+            self.select_tab(tabs[0])
+        self.local(lambda: analyze_ctf_text(text))
 
-        selection = self.output.tag_ranges('sel')
-        evidence = clues.strip() if clues is not None else self.output.get(*selection).strip() if selection else ''
-        if clues is not None and not evidence:
-            self.status.set('Digite ou cole uma pista antes de analisar.')
-            return
-        fields = {'Arquivos': self.file, 'Capturas': self.capture, 'Logs': self.log}
-        field = fields.get(self.current_tab)
-        path = field.get().strip() if field is not None else ''
-        if not evidence and not path:
-            self.status.set('Abra um arquivo ou selecione um trecho da saída para analisar.')
-            return
-        if len(evidence) > 12000:
-            self.status.set('Selecione um trecho de até 12.000 caracteres.')
-            return
+    def show_assistant_menu(self):
         try:
-            proceed, password = (True, None) if evidence else request_zip_password(self, path)
-        except (OSError, zipfile.BadZipFile) as exc:
-            self.status.set(f'Não foi possível ler o ZIP: {exc}')
-            return
-        if not proceed:
-            self.status.set('Análise cancelada.')
-            return
-        config = load_config()
-        self.begin(keep_output=clues is not None)
+            self.assistant_menu.tk_popup(self.assistant_button.winfo_rootx(),
+                                         self.assistant_button.winfo_rooty() + self.assistant_button.winfo_height())
+        finally:
+            self.assistant_menu.grab_release()
 
-        def worker():
-            code = 0
-            try:
-                if not evidence:
-                    report = solve_local_ctf(path, self.stop_event, zip_password=password)
-                    self.events.put(('evidence-result', report))
-                    if self.stop_event.is_set():
-                        return
-                if not config.get('api_key'):
-                    self.events.put(('log', '\nConfigure uma chave para usar o assistente do CyberPM.\n'))
-                    code = 1
-                    return
-                excerpt = report if password is not None else evidence
-                answer = analyze_evidence(Path(path), config, excerpt=excerpt)
-                if not self.stop_event.is_set():
-                    self.events.put(('log', '\nAssistente · análise da evidência\n\n' + answer + '\n'))
-            except (OSError, ValueError, RuntimeError, KeyError, IndexError, TypeError) as exc:
-                code = 1
-                if not self.stop_event.is_set():
-                    detail = f'HTTP {exc.code}' if hasattr(exc, 'code') else str(exc)
-                    self.events.put(('log', f'\nNão foi possível concluir a análise: {detail}\n'))
-            finally:
-                self.events.put(('done', code))
+    def load_clues_example(self):
+        if self.busy:
+            return
+        self.show_ctf_clues()
+        self.clues_input.delete('1.0', 'end')
+        self.clues_input.insert('1.0', 'Abra a captura trafego.pcap e identifique os nomes consultados no DNS.')
+        self.status.set('Clique em Analisar localmente. Pratique com o PCAP de exemplo na aba Capturas.')
 
-        threading.Thread(target=worker, daemon=True).start()
+    def configure_deepseek(self, _event=None):
+        value = simpledialog.askstring(
+            'DeepSeek Flash', 'Cole a chave do DeepSeek ou do OpenRouter.\n'
+            'A chave fica salva neste usuário. Deixe em branco e confirme para remover a configuração salva.',
+            show='*', parent=self)
+        if value is None:
+            return
+        key = value.strip()
+        try:
+            save_ctf_api_key(key)
+        except OSError as exc:
+            messagebox.showerror('Chave da API', str(exc), parent=self)
+            return
+        self.status.set('Chave salva para as próximas sessões.' if key else 'Chave salva removida.')
+
+    def analyze_pasted_text_deepseek(self, _event=None):
+        if self.busy:
+            return 'break'
+        text = self.clues_input.get('1.0', 'end-1c')
+        if not text.strip():
+            self.show_ctf_clues()
+            self.status.set('Cole a evidência antes de conferir flags com a API.')
+            return 'break'
+        try:
+            key = load_ctf_api_key()
+        except (OSError, UnicodeError) as exc:
+            messagebox.showerror('Ler chave da API', str(exc), parent=self)
+            return 'break'
+        openrouter = False
+        if not key:
+            key = os.environ.get('OPENROUTER_API_KEY', '').strip()
+            openrouter = bool(key)
+        if not key:
+            key = os.environ.get('DEEPSEEK_API_KEY', '').strip()
+        if not key:
+            self.status.set('Use Ctrl+Alt+D para configurar a chave.')
+            return 'break'
+        self.local(lambda: deepseek_flag_report(text, key, openrouter=openrouter))
+        return 'break'
 
     def open_importer(self):
         from ctf_import_window import ImportCtfWindow
@@ -448,7 +399,7 @@ class CtfWindow(tk.Toplevel):
                 window.hashes.set(path)
             window.lift()
             return
-        self.open_local_evidence(tool if tool in ('Capturas', 'Logs') else 'Arquivos', path)
+        self.open_local_evidence(tool if tool in ('Capturas', 'Logs', 'Arquivos', 'Codificação') else None, path)
 
     def route_import(self, info, preferred):
         source = info.get('analysis_source') or preferred
@@ -462,6 +413,10 @@ class CtfWindow(tk.Toplevel):
         if self.busy:
             self.status.set('Aguarde a análise em andamento antes de abrir outra evidência.')
             return
+        if Path(path).suffix.lower() == '.pdf':
+            self.select_tab('Guias')
+            self.local(lambda: pdf_guide_report(path))
+            return
         from ctf_import_window import import_workflow
 
         importer = getattr(self, 'import_window', None)
@@ -470,17 +425,13 @@ class CtfWindow(tk.Toplevel):
             if current and Path(path) in current['files']:
                 info = current
         cached = info.get('guides', {}).get(Path(path)) if info else None
-        suggested, args, steps = cached or local_evidence_guide(path)
+        suggested, _, steps = cached or local_evidence_guide(path)
         tool = tool or suggested
         self.clear_solver_result()
         self.route_evidence(tool, path)
-        self.solver_source = str(source or (info or {}).get('analysis_source') or path)
-        root = info['root'] if info else Path(path).parent
-        guides = info.get('guides', {}) if info else {Path(path): (suggested, args, steps)}
-        self.solver_files = {str(file.relative_to(root)): (entry[0], file)
-                             for file, entry in guides.items()}
+        analysis_source = str(source or (info or {}).get('analysis_source') or path)
         zip_note = (info or {}).get('extraction_note', 'Arquivo pronto. Não precisa extrair um ZIP.')
-        guide = f'{zip_note}\n\n{Path(path).name} · {suggested}\n\n{steps}\n\nTerminal do Kali\n{shell_command(args)}'
+        guide = f'{zip_note}\n\n{Path(path).name} · {suggested}\n\n{steps}'
         if info:
             if info.get('opened_protected_entries'):
                 guide = 'Entradas protegidas abertas com a senha informada.\n\n' + guide
@@ -488,24 +439,40 @@ class CtfWindow(tk.Toplevel):
                 guide += ('\n\nRoteiro completo da importação\n'
                           'Clique duas vezes em um arquivo na janela de importação para abrir sua aba.\n\n'
                           + import_workflow(info))
+        self.explain(f'{zip_note}\n\n{Path(path).name} → {tool}\n\n{steps}\n\n'
+                     'Roteiro da evidência abre o documento completo.\n')
         self.import_guides[tool] = guide, info
-        self.explain(f'{zip_note}\n\n{Path(path).name} → {tool}\n'
-                     'Confira as etapas executadas abaixo. Evidência importada abre o roteiro completo.\n')
+        if tool == 'Capturas':
+            self.import_guides['Rede'] = guide, info
+        self.update_import_guide_button()
         self.lift()
-        self.plan_run(self.solver_source, first=path,
+        self.plan_run(analysis_source, first=path,
                       hint={'Capturas': 'capture', 'Logs': 'log'}.get(tool))
 
-    def run_primary(self, tool, *, keep_output=False):
-        actions = {'Capturas': self.inspect_capture, 'Logs': self.inspect_log,
-                   'Codificação': self.decode, 'Arquivos': self.inspect_file}
-        action = actions.get(tool)
-        if action is not None:
-            action(keep_output=keep_output)
+    def inspect_capture(self):
+        if self.busy:
+            return
+        mode = self.capture_mode.get()
+        try:
+            args = capture_command(self.capture.get(), mode, self.display_filter.get(), self.stream.get())
+        except (OSError, ValueError) as exc:
+            self.status.set(str(exc))
+            return
 
-    def inspect_capture(self, *, keep_output=False):
-        self.run_offline_tool(lambda: capture_command(
-            self.capture.get(), self.capture_mode.get(), self.display_filter.get(), self.stream.get()),
-            keep_output=keep_output)
+        def report():
+            instructions = {
+                'Consultas DNS': 'Confira os nomes consultados. Para respostas TXT, use Rede → DNS.',
+                'Conversa TCP': 'Leia as duas direções do fluxo e procure a pista na resposta do servidor.',
+                'Resumo filtrado': 'Compare os quadros que atendem ao filtro e anote o número do quadro relevante.',
+                'IP e portas': 'Compare os endpoints IP e os pares de endereço e porta nas conversações TCP e UDP.',
+            }
+            output = ctf_autosolve.run_tool(args, self.stop_event, timeout=20).strip()
+            instruction = instructions.get(mode, 'Escolha o índice tcp.stream e use Conversa TCP para ler o fluxo.')
+            return (f'{mode}\n\nPassos executados\n1. {instruction}\n\n'
+                    f'Comando:\n{shell_command(args)}\n\nResultado\n'
+                    f'{output or "Nenhum resultado para essa operação."}\n')
+
+        self.local(report, cancellable=True)
 
     def run_offline_tool(self, builder, *, keep_output=False):
         if self.busy:
@@ -520,6 +487,11 @@ class CtfWindow(tk.Toplevel):
             self.status.set(f'{args[0]} ausente. Use o botão da ferramenta para instalar e repetir.')
             return
         self.launch([executable, *args[1:]], keep_output=keep_output)
+
+    def update_import_guide_button(self):
+        button = getattr(self, 'import_guide_button', None)
+        if button is not None:
+            button.state(['!disabled' if self.current_tab in self.import_guides else 'disabled'])
 
     def show_import_guide(self):
         entry = self.import_guides.get(self.current_tab)
@@ -536,20 +508,19 @@ class CtfWindow(tk.Toplevel):
             self.status.set('Aguarde a análise em andamento antes de abrir outra evidência.')
             return
         self.clear_solver_result()
-        self.solver_source = None
-        self.solver_route = None
-        self.solver_files = {}
         self.select_tab('Web e sessão')
         self.url.set(url)
+        self.links_url.set(url)
         self.cookie.set('')
         self.parameter_value.set('')
         self.web_mode.set('Resposta e cabeçalhos')
         guide = (f'{url} → Web e sessão\n\n'
                  '1. Leia o status e os cabeçalhos da URL informada.\n'
                  '2. Use Abrir no navegador para ler a página.\n'
-                 '3. Se precisar investigar o conteúdo, salve a resposta e importe o arquivo.\n\n')
-        self.import_guides['Web e sessão'] = guide, None
+                 '3. Use Links e sitemaps → Ler links da URL para inventariar as referências publicadas.\n\n')
         self.explain(guide)
+        self.import_guides['Web e sessão'] = guide, None
+        self.update_import_guide_button()
         self.lift()
         self.run_offline_tool(lambda: ['curl', '-q', '--silent', '--show-error', '--head',
                                       '--max-time', '6', '--', url], keep_output=True)
@@ -566,17 +537,67 @@ class CtfWindow(tk.Toplevel):
     def update_navigation(self, title):
         self.current_tab = title
         self.tool_summary.set(TOOL_GUIDES[title][0])
+        self.code_button = self.command_buttons[title]
+        self.update_import_guide_button()
+        self.schedule_tab_fit()
         for name,button in self.nav_buttons.items():
             button.configure(style='CtfInfo.TButton' if name == title else 'CtfNav.TButton')
 
+    def schedule_tab_fit(self):
+        if self.fit_tab_job is None:
+            self.fit_tab_job = self.after_idle(self.fit_selected_tab)
+
+    def fit_selected_tab(self):
+        self.fit_tab_job = None
+        tab = self.tab_frames[self.current_tab]
+        self.notebook.configure(height=tab.winfo_reqheight())
+
     def show_help(self):
-        description, instructions = TOOL_GUIDES[self.current_tab]
-        return show_document(self, 'Como usar no CTF · '+self.current_tab, description, instructions)
+        return self.show_full_guide(self.current_tab)
+
+    def show_full_guide(self, section=None):
+        from ctf_manual import open_ctf_manual
+
+        return open_ctf_manual(self, section)
 
     def terminal_preview(self):
         title = self.current_tab
         description = TOOL_GUIDES[title][0]
-        if title == 'Capturas':
+        local_commands = {
+            'Guias': ['pdftotext', '-layout', 'ROTEIRO.pdf', '-'],
+            'John': ['john', '--show', 'HASHES.txt'],
+            'Hydra': ['command', '-v', 'hydra'],
+        }
+        if title in local_commands:
+            return description, shell_command(local_commands[title])
+        if title == 'Hashes':
+            script = ('import sys; from ctf_tools import extract_hashes, read_hash_text; '
+                      'print("\\n".join(extract_hashes(read_hash_text(sys.argv[1]), include_hex=sys.argv[2] == "sim")))')
+            return description, self.ctf_python_command(script, 'EVIDENCIA.txt',
+                                                         'sim' if self.include_hex_hashes.get() else 'não')
+        if title == 'Revisão IDOR/BOLA':
+            script = ('import sys; from ctf_tools import object_access_review, read_http_evidence; '
+                      'print(object_access_review(*(read_http_evidence(path) for path in sys.argv[1:])))')
+            return description, self.ctf_python_command(script, 'AUTORIZADA.http', 'RESTRITA.http')
+        if title == 'Links e sitemaps':
+            url = self.links_url.get().strip() or 'http://127.0.0.1:8765/'
+            script = ('import sys; from ctf_tools import published_links_report; '
+                      'print(published_links_report(sys.argv[1], connect_ip=sys.argv[2]))')
+            return description, self.ctf_python_command(script, url, self.links_ip.get())
+        if title == 'Cliente HTTP':
+            return description, shell_command(self.http_check_arguments(default_url='http://127.0.0.1:8765/'))
+        if title == 'Correio e TLS':
+            args = mail_transport_command(self.capture.get() or 'CAPTURA.pcap', validate_file=False)
+            return description, shell_command(args)
+        if title == 'Escalada de privilégios':
+            stat_command = shell_command(self.privilege_stat_command(default_path='ARQUIVO_DO_ENUNCIADO'))
+            return description, f'id\nss -lntup\n{stat_command}'
+        if title == 'Rede':
+            code = shell_command(network_capture_command(
+                self.capture.get() or 'CAPTURA.pcap', self.network_profile.get(),
+                validate_file=False, details=True))
+            description += ' Consulte Guia da aba para repetir a leitura no Wireshark.'
+        elif title == 'Capturas':
             source = self.capture.get() or 'CAPTURA.pcap'
             args = capture_command(source,self.capture_mode.get(),self.display_filter.get(),self.stream.get(),False)
             code = shell_command(args)+'\n\n# Para a leitura gráfica:\n'+shell_command(['wireshark','-r',source])
@@ -597,7 +618,8 @@ class CtfWindow(tk.Toplevel):
             code = shell_command(nmap_command(self.host.get() or '127.0.0.1',self.ports.get() or '8780-8789'))
             description += ' -sT usa conexão TCP, -Pn pula a descoberta do host e -p escolhe as portas.'
         elif title == 'Web e sessão':
-            code = shell_command(web_command(self.web_mode.get(),self.url.get() or 'http://127.0.0.1:8765/',self.cookie.get()))
+            code = shell_command(self.web_arguments(self.web_address() if self.url.get().strip()
+                                                    else 'http://127.0.0.1:8765/'))
             description += ' Usa a operação, URL e cookie atuais. O serviço de exemplo fica ativo enquanto esta janela estiver aberta.'
         elif title == 'Gerador de listas':
             code = wordlist_script(self.seeds.get('1.0','end-1c'),self.suffixes.get('1.0','end-1c'),self.variations.get())
@@ -608,10 +630,15 @@ class CtfWindow(tk.Toplevel):
         description += ' Campos vazios usam nomes de exemplo em MAIÚSCULAS; substitua-os pelos seus arquivos.'
         return description, code
 
+    def ctf_python_command(self, script, *arguments):
+        directory = shell_command(['cd', str(Path(__file__).resolve().parent)])
+        return f'{directory} && {shell_command(["python3", "-c", script, *arguments])}'
+
     def show_code(self):
         try:
             description, code = self.terminal_preview()
-            return show_document(self,'Terminal do Kali · '+self.current_tab,description,code)
+            if code:
+                return show_document(self,'Terminal do Kali · '+self.current_tab,description,code)
         except (ValueError,OSError) as exc:
             messagebox.showerror('Confira os campos',str(exc),parent=self)
 
@@ -623,13 +650,15 @@ class CtfWindow(tk.Toplevel):
         group.pack(fill='x', pady=(0, 6))
         return group
 
-    def field(self, frame, label, default='', browse=False, choices=None):
+    def field(self, frame, label, default='', browse=False, choices=None, on_select=None):
         row = ttk.Frame(frame)
         row.pack(fill='x', pady=3)
         ttk.Label(row, text=label, width=23).pack(side='left')
         variable = tk.StringVar(value=default)
         if choices:
             widget = ttk.Combobox(row, textvariable=variable, values=choices, state='readonly')
+            if on_select is not None:
+                widget.bind('<<ComboboxSelected>>', on_select)
         else:
             widget = ttk.Entry(row, textvariable=variable)
         widget.pack(side='left', fill='x', expand=True)
@@ -640,28 +669,57 @@ class CtfWindow(tk.Toplevel):
     def browse(self, variable):
         path = filedialog.askopenfilename(parent=self)
         if path:
+            if variable is self.capture:
+                self.import_guides.pop('Rede', None)
+                self.import_guides.pop('Capturas', None)
+            else:
+                self.import_guides.pop(self.current_tab, None)
             variable.set(path)
+            self.update_import_guide_button()
 
     def action(self, frame, text, callback, style='CtfRun.TButton'):
         button = ttk.Button(frame, text=text, command=callback, style=style)
-        button.pack(side='left', padx=(0, 8), pady=7)
+        button.pack(anchor='w', pady=3)
         self.buttons.append(button)
         if text == 'Executar':
             HoverTip(button, lambda: 'Programa selecionado: '+self.web_mode.get()+'. Usa a URL e o cookie dos campos.')
         else:
             HoverTip(button, ACTION_TOOLS.get(text, 'Abre '+text+' para a ferramenta selecionada.'))
 
-    def example_buttons(self, frame, kind):
+    def example_buttons(self, frame, kind, *, additional=None):
         group = self.tab_group(frame, 'Praticar com exemplos')
         names = tuple(CAPTURE_EXERCISES if kind == 'capture' else READING_EXERCISES.get(kind, ()))
-        choices = {'Exemplo inicial': lambda: self.load_example(kind),
-                   'Exemplo complementar': lambda: self.load_extra_example(kind)}
-        choices.update({name: lambda name=name: self.load_practice_example(kind, name) for name in names})
+        labels = {
+            'capture': ('DNS e conversa TCP', 'DNS com filtro'),
+            'decode': ('Exemplo da conversão atual', 'Mensagem em hexadecimal'),
+            'file': ('PNG com comentário', 'Identificar resposta HTTP'),
+            'logs': ('Tentativas por IP', 'Eventos de um usuário'),
+            'ports': ('Ler inventário de portas', 'Aberta, fechada ou filtrada'),
+            'web': ('Cabeçalhos de resposta salva', 'Redirecionamento e status'),
+            'wordlist': ('Palavras e variações', 'Palavras e sufixos'),
+        }
+        first, second = labels[kind]
+        choices = {first: lambda: self.load_example(kind)}
+        if kind not in ('capture', 'ports', 'web'):
+            choices[second] = lambda: self.load_extra_example(kind)
+        for name in names:
+            if kind == 'capture' and name == 'Consultas DNS':
+                continue
+            if name not in choices:
+                choices[name] = lambda name=name: self.load_practice_example(kind, name)
+        choices.update(additional or {})
+        def load_selected(_event=None):
+            if self.busy:
+                self.status.set('Aguarde a análise atual e clique em Carregar exemplo.')
+            else:
+                choices[selected.get()]()
+
         selected = self.field(group, 'Exemplo', next(iter(choices)), choices=tuple(choices))
         bar = ttk.Frame(group)
         bar.pack(fill='x')
-        self.action(bar, 'Carregar exemplo', lambda: choices[selected.get()](), 'CtfExample.TButton')
+        self.action(bar, 'Carregar exemplo', load_selected, 'CtfExample.TButton')
         self.action(bar, 'Limpar', lambda: self.clear_example(kind), 'CtfInfo.TButton')
+        return group
 
     def load_practice_example(self, kind, name):
         if self.busy:
@@ -692,7 +750,9 @@ class CtfWindow(tk.Toplevel):
             files = self.examples.files()
             if kind == 'capture':
                 self.capture.set(str(files / 'trafego.pcap'))
+                self.capture_mode.set('Resumo filtrado')
                 self.display_filter.set('dns')
+                self.stream.set('0')
                 explanation = ('Exercício: nomes DNS em uma captura.\n'
                                'Escolha Resumo filtrado e clique em Ler com TShark. '
                                'Identifique o nome pacoteazul.ctf.test no tráfego DNS.')
@@ -735,6 +795,7 @@ class CtfWindow(tk.Toplevel):
             messagebox.showerror('Exemplo indisponível', str(exc), parent=self)
 
     def explain(self, text):
+        self.clear_solver_result()
         self.output.configure(state='normal')
         self.output.delete('1.0', 'end')
         self.insert_terminal_text(text)
@@ -751,7 +812,7 @@ class CtfWindow(tk.Toplevel):
                 tag = 'ctf-error'
             elif lowered.startswith(('nenhuma flag', 'aviso', 'a evidência contém uma flag de teste')):
                 tag = 'ctf-warning'
-            elif stripped in ('Passos executados', 'Resultado') or lowered.startswith('assistente ·'):
+            elif stripped in ('Passos executados', 'Resultado'):
                 tag = 'ctf-answer'
             elif re.match(r'^\d+\. ', stripped):
                 tag = 'ctf-step'
@@ -772,6 +833,7 @@ class CtfWindow(tk.Toplevel):
             files = self.examples.files()
             if kind == 'capture':
                 self.capture.set(str(files / 'trafego.pcap'))
+                self.capture_mode.set('Consultas DNS')
                 self.stream.set('0')
                 self.display_filter.set('http')
                 explanation = ('1. Em Consultas DNS, clique em Ler com TShark. Procure pacoteazul.ctf.test.\n'
@@ -801,25 +863,18 @@ class CtfWindow(tk.Toplevel):
                 self.query.set('user=aluno')
                 explanation = ('1. Clique em Filtrar e agrupar.\n2. Para 192.0.2.44, observe FAIL → FAIL → FAIL → OK.\n'
                                '3. As tentativas estão intercaladas com outro IP. Conte cada origem separadamente e confira os horários.')
-            elif kind in ('ports','web'):
-                port = self.examples.start()
-                if kind == 'ports':
-                    self.host.set('127.0.0.1')
-                    self.ports.set(str(port))
-                    explanation = (f'1. Um servidor de exemplo foi iniciado neste computador, na porta {port}.\n'
-                                   f'2. Clique em Executar Nmap. Espere {port}/tcp open.\n'
-                                   '3. A porta pode mudar a cada sessão. O servidor é encerrado ao fechar esta janela.')
-                else:
-                    mode = self.web_mode.get()
-                    route = {'Resposta e cabeçalhos':'/admin', 'SQLmap':'/busca?q=Redes', 'Dalfox (XSS)':'/xss?q=teste'}[mode]
-                    self.url.set(f'http://127.0.0.1:{port}'+route)
-                    self.cookie.set('')
-                    explanation = ('O exemplo iniciou um servidor temporário em localhost.\n'
-                                   '• Resposta e cabeçalhos: execute /admin sem cookie (403), depois use papel=admin (200 e CTF{admin_local}).\n'
-                                   '• SQLmap: a busca do exemplo usa q=Redes. Execute e leia se o parâmetro q é injetável.\n'
-                                   '• Dalfox: o exemplo usa /xss?q=teste. Execute e revise os sinais de reflexão/XSS.\n'
-                                   '• Para ver XSS no navegador, abra o formulário e envie <script>provarXSS()</script>. Espere CTF{xss_local}.\n'
-                                   'Troque a operação e carregue o exemplo novamente para selecionar a rota correspondente.')
+            elif kind == 'ports':
+                explanation = (
+                    'Inventário simulado de portas\n'
+                    + READING_EXERCISES['ports']['IP e serviço']
+                    + '\nCompare o endereço, a porta e o estado antes de identificar o serviço.'
+                )
+            elif kind == 'web':
+                sample = files / 'resposta.http.txt'
+                _, _, guide = local_evidence_guide(sample)
+                explanation = ('Exemplo de resposta HTTP salva. Localize a linha de status e o valor '
+                               'de X-Lab-Trace nos cabeçalhos.\n\n'
+                               + http_file_report(str(sample)) + '\n\n' + guide)
             elif kind == 'wordlist':
                 self.seeds.delete('1.0','end'); self.seeds.insert('1.0','aluno\nrede\ncaderno')
                 self.suffixes.delete('1.0','end'); self.suffixes.insert('1.0','42\n2026')
@@ -828,10 +883,6 @@ class CtfWindow(tk.Toplevel):
                                '2. A opção de maiúsculas cria variantes como rede, REDE e Rede, sem duplicar linhas.\n'
                                '3. Clique em Gerar e salvar .txt. No John ou Hydra, selecione esse arquivo como wordlist.\n'
                                'A candidata caderno42 serve para o exemplo do John; rede2026 serve para o exemplo do Hydra.')
-            else:
-                explanation = ('Use os botões de exemplo nas abas. Capturas/Arquivos/Logs recebem arquivos temporários.\n'
-                               'Portas/Web iniciam um servidor apenas neste computador. Codificação e Gerador funcionam diretamente em Python.\n'
-                               'O John e o Hydra têm janelas próprias: abra pelos atalhos abaixo ou pelo menu principal, e clique em Carregar exemplo.')
             self.explain(explanation)
             self.status.set('Exemplo carregado. Execute a ação indicada. Limpar remove os dados dos campos.')
         except (OSError, ValueError) as exc:
@@ -844,14 +895,21 @@ class CtfWindow(tk.Toplevel):
                   'ports':[self.host,self.ports], 'web':[self.url,self.cookie]}
         for field in fields.get(kind,[]):
             field.set('')
+        if kind == 'capture':
+            self.capture_mode.set('Consultas DNS')
+            self.display_filter.set('')
+            self.stream.set('0')
         if kind == 'decode':
             self.input_text.delete('1.0','end')
+            for field in (self.aes_seed, self.aes_known, self.aes_ciphertext):
+                field.set('')
         if kind == 'wordlist':
             self.seeds.delete('1.0','end'); self.suffixes.delete('1.0','end')
         self.explain('')
         self.status.set('Campos e saída limpos. Carregar exemplo continua disponível quando você quiser.')
 
     def wordlist_tab(self, frame):
+        self.note(frame, 'Gere variações de palavras e sufixos. A prévia mostra os itens e a exportação grava um TXT.')
         custom = self.tab_group(frame, 'Lista personalizada')
         columns = ttk.Frame(custom)
         columns.pack(fill='x')
@@ -867,7 +925,7 @@ class CtfWindow(tk.Toplevel):
         self.action(bar,'Gerar prévia',self.generate_list)
         self.action(bar,'Gerar e salvar .txt',lambda:self.generate_list(save=True),'CtfInfo.TButton')
         datasets = self.tab_group(frame, 'Sequências e listas prontas')
-        self.action(datasets, 'Abrir gerador de sequências', lambda: open_study_lists(self))
+        self.action(datasets, 'Sequências, modelos e CSV…', lambda: open_study_lists(self))
         self.example_buttons(frame, 'wordlist')
 
     def generate_list(self, save=False):
@@ -887,25 +945,172 @@ class CtfWindow(tk.Toplevel):
         except (OSError,ValueError) as exc:
             messagebox.showerror('Gerador de listas',str(exc),parent=self)
 
+    def network_tab(self, frame):
+        self.note(frame, 'Use um PCAP para encontrar IPs, protocolos e possíveis flags. Para reconstruir uma conversa, abra Fluxos TCP.')
+        files = self.tab_group(frame, 'Captura local')
+        ttk.Entry(files, textvariable=self.capture).pack(side='left', fill='x', expand=True)
+        ttk.Button(files, text='Selecionar…', command=lambda: self.browse(self.capture)).pack(side='left', padx=(6, 0))
+        self.network_profile = self.field(frame, 'Protocolo', 'Visão geral',
+                                          choices=list(NETWORK_FILTERS), on_select=self.network_profile_selected)
+        bar = ttk.Frame(frame)
+        bar.pack(fill='x')
+        self.action(bar, 'Ler captura', self.read_network_capture)
+        self.action(bar, 'Wireshark', lambda: self.external(self.network_wireshark_command),
+                    'CtfInfo.TButton')
+        ttk.Button(bar, text='Fluxos TCP…', style='CtfInfo.TButton', command=self.open_network_stream
+                   ).pack(side='left', padx=6)
+
+        addresses = self.tab_group(frame, 'Endereços do laboratório')
+        self.action(addresses, 'Conferir IPs', self.show_network_addresses, 'CtfInfo.TButton')
+        self.action(addresses, 'VMs ligadas no VirtualBox',
+                    lambda: self.local(virtualbox_inventory_report), 'CtfInfo.TButton')
+
+        practice = self.tab_group(frame, 'Praticar com exemplos')
+        self.network_example = self.field(practice, 'Exercício', 'Escolha um exemplo…',
+                                          choices=list(NETWORK_EXERCISES), on_select=self.load_network_example)
+        self.action(practice, 'Rodar exemplo', self.load_network_example, 'CtfExample.TButton')
+
+    def network_profile_selected(self, _event):
+        if not self.capture.get().strip():
+            self.status.set('Selecione uma captura e clique em Ler captura.')
+        elif self.busy:
+            self.status.set('Aguarde a leitura atual e clique em Ler captura para aplicar o novo filtro.')
+        else:
+            self.read_network_capture()
+
+    def mail_transport_tab(self, frame):
+        self.note(frame, 'Revise uma captura salva para ver quais fluxos de correio exibem TLS.')
+        ttk.Entry(frame, textvariable=self.capture).pack(fill='x')
+        self.action(frame, 'Selecionar captura…', lambda: self.browse(self.capture), 'CtfInfo.TButton')
+        self.action(frame, 'Ler metadados do correio',
+                    lambda: self.run_offline_tool(lambda: mail_transport_command(self.capture.get())))
+        self.action(frame, 'Exemplo de correio e TLS', self.show_mail_transport_example, 'CtfExample.TButton')
+
+    def show_mail_transport_example(self):
+        self.explain(
+            'EXEMPLO FICTÍCIO · CORREIO E TLS\n\n'
+            'Quadro 5 · Fluxo 0 · porta 110 · tcp:pop\n'
+            'Quadro 9 · Fluxo 0 · porta 110 · tcp:pop\n'
+            'Quadro 16 · Fluxo 1 · porta 995 · tcp:tls · handshake 1 (ClientHello)\n'
+            'Quadro 17 · Fluxo 1 · porta 995 · tcp:tls · handshake 2 (ServerHello)\n\n'
+            '1. Agrupe pelo número do fluxo TCP.\n'
+            '2. No fluxo 0, o analisador reconheceu quadros POP em claro. Confira o fluxo inteiro '
+            'antes de concluir se houve uma promoção para TLS.\n'
+            '3. No fluxo 1, o cliente e o servidor iniciaram uma negociação TLS. Para revisar '
+            'suspeita de intermediário, compare o servidor e o certificado com um registro confiável. '
+            'A captura por si só pode ser insuficiente para estabelecer a identidade do servidor.\n')
+
+    def read_network_capture(self, exercise=None):
+        if self.busy:
+            return
+        profile = self.network_profile.get()
+        try:
+            args = network_capture_command(self.capture.get().strip(), profile, details=True)
+        except (ValueError, OSError) as exc:
+            self.status.set(str(exc))
+            return
+        self.clear_solver_result()
+
+        def report():
+            result = network_capture_report(
+                profile, args, ctf_autosolve.run_tool(args, self.stop_event, timeout=20))
+            if exercise is None:
+                return result
+            title, instruction, solution = exercise
+            return f'{title}\n\nPergunta: {instruction}\nResposta esperada: {solution}\n\n{result}'
+
+        self.local(report, cancellable=True)
+
+    def open_network_stream(self):
+        self.select_tab('Capturas')
+        self.capture_mode.set('Conversa TCP')
+
+    def show_network_addresses(self):
+        if self.busy:
+            return
+        capture = self.capture.get().strip()
+        try:
+            capture = local_file(capture) if capture else ''
+        except (ValueError, OSError) as exc:
+            self.status.set(str(exc))
+            return
+
+        def report():
+            commands = [
+                ('Interfaces e IPs desta VM', ['ip', '-br', 'addr']),
+                ('Rotas desta VM', ['ip', 'route']),
+                ('Vizinhos já aprendidos nesta VM', ['ip', 'neigh']),
+            ]
+            if capture:
+                commands.append(('IPs observados na captura',
+                                 ['tshark', '-n', '-r', capture, '-q', '-z', 'endpoints,ip',
+                                  '-z', 'endpoints,ipv6']))
+            sections = [
+                'Como confirmar o IP do laboratório',
+                'Se o CyberPM estiver na VM do desafio, compare o IP da interface com a rede indicada. '
+                'Se o laboratório estiver em outra VM, confirme o IP no console dela com ip -br addr '
+                'ou compare as evidências da captura com o enunciado.',
+                'A tabela de vizinhos mostra IPs já observados por esta VM. Na captura, compare '
+                'origem, destino e papel no tráfego para reconhecer o servidor.',
+            ]
+            for title, args in commands:
+                value = ctf_autosolve.run_tool(args, self.stop_event, timeout=10).strip()
+                sections.append(f'{title}\n{shell_command(args)}\n{value or "Nenhuma entrada."}')
+            return '\n\n'.join(sections) + '\n'
+
+        self.local(report, cancellable=True)
+
+    def network_wireshark_command(self):
+        args = ['wireshark', '-r', local_file(self.capture.get().strip())]
+        display_filter = NETWORK_FILTERS[self.network_profile.get()]
+        return args + ['-Y', display_filter] if display_filter else args
+
+    def load_network_example(self, _event=None):
+        if self.busy:
+            self.status.set('Aguarde a leitura atual e clique em Rodar exemplo.')
+            return
+        title = self.network_example.get()
+        if title not in NETWORK_EXERCISES:
+            self.status.set('Escolha um exercício de Rede.')
+            return
+        profile, instruction, solution = NETWORK_EXERCISES[title]
+        try:
+            path = str(self.examples.files() / 'trafego.pcap')
+        except OSError as exc:
+            self.status.set(str(exc))
+            return
+        self.capture.set(path)
+        self.network_profile.set(profile)
+        if profile == 'HTTP':
+            self.capture_mode.set('Conversa TCP')
+            self.stream.set('0')
+        self.read_network_capture((title, instruction, solution))
+
     def capture_tab(self, frame):
+        self.note(frame, 'Use um PCAP e escolha se quer listar consultas DNS, filtrar quadros ou reconstruir um fluxo TCP.')
         self.capture = self.field(frame, 'Arquivo de captura', browse=True)
         options = self.tab_group(frame, 'Leitura da captura')
         self.capture_mode = self.field(options, 'Operação', 'Consultas DNS', choices=[
-            'Consultas DNS', 'Conversa TCP', 'Resumo filtrado'])
+            'Consultas DNS', 'HTTP', 'FTP', 'Telnet', 'IP e portas', 'Conversa TCP', 'Resumo filtrado'])
         self.display_filter = self.field(options, 'Filtro do resumo', 'http')
         self.stream = self.field(options, 'Índice da conversa TCP', '0')
         bar = ttk.Frame(options); bar.pack(fill='x')
-        self.action(bar, 'Ler com TShark', lambda: self.external(lambda: capture_command(
-            self.capture.get(), self.capture_mode.get(), self.display_filter.get(), self.stream.get())))
+        self.action(bar, 'Ler com TShark', self.inspect_capture)
         self.action(bar, 'Abrir no Wireshark', lambda: self.external(
             lambda: ['wireshark', '-r', local_file(self.capture.get())]))
 
         self.example_buttons(frame, 'capture')
 
     def decode_tab(self, frame):
+        self.note(frame, 'Use Base64, hexadecimal ou XOR para pistas curtas. Para criptogramas AES, use os campos específicos do modo.')
+        examples = self.tab_group(frame, 'Exemplos de criptografia')
+        self.action(examples, 'Modos AES e exemplos', self.open_aes_modes, 'CtfInfo.TButton')
+        self.action(examples, 'Exemplo de IV numérico', self.load_aes_numeric_example, 'CtfExample.TButton')
+        self.action(examples, 'Exemplo do desafio Fibonacci', self.load_fibonacci_example, 'CtfExample.TButton')
         conversion = self.tab_group(frame, 'Conversão')
         self.operation = self.field(conversion, 'Operação', 'Base64 → texto', choices=[
-            'Base64 → texto', 'Texto → Base64', 'Hexadecimal → texto', 'Texto → hexadecimal', 'XOR de um byte', 'Descobrir chave XOR'])
+            'Base64 → texto', 'Texto → Base64', 'Hexadecimal → texto', 'Texto → hexadecimal',
+            'XOR de um byte', 'Descobrir chave XOR', 'XOR Fibonacci'])
         evidence = self.tab_group(conversion, 'Texto ou bytes em hexadecimal')
         self.input_text = ScrolledText(evidence, height=4, wrap='word')
         self.input_text.pack(fill='x', pady=5)
@@ -914,8 +1119,141 @@ class CtfWindow(tk.Toplevel):
         self.known_prefix = self.field(xor, 'Prefixo conhecido para descobrir a chave', 'CTF{')
         bar = ttk.Frame(conversion); bar.pack(fill='x')
         self.action(bar, 'Converter', self.decode)
+        self.action(bar, 'Identificar formato do hash', self.inspect_hash, 'CtfInfo.TButton')
 
-        self.example_buttons(frame, 'decode')
+        aes = self.tab_group(frame, 'AES-CBC · IV numérico')
+        self.aes_seed = self.field(aes, 'Semente')
+        self.aes_known = self.field(aes, 'Texto inicial conhecido (16 bytes)')
+        self.aes_ciphertext = self.field(aes, 'Criptograma em hexadecimal')
+        aes_actions = ttk.Frame(aes)
+        aes_actions.pack(fill='x')
+        self.action(aes_actions, 'Decifrar AES-CBC', self.decode_aes_cbc)
+        self.action(aes_actions, 'Script e comando', self.show_aes_cbc_script, 'CtfInfo.TButton')
+
+        self.example_buttons(frame, 'decode', additional={'Identificar hash': self.load_hash_example})
+
+    def load_fibonacci_example(self):
+        if self.busy:
+            return
+        self.operation.set('XOR Fibonacci')
+        self.input_text.delete('1.0', 'end')
+        self.input_text.insert('1.0', '514c47514f736b24400737f18a62305d626b6c526d124506fddd6630617e')
+        self.explain('1. Os pares hexadecimais são os bytes do criptograma.\n'
+                     '2. Clique em Converter. A operação repete 1, 1, 2, 3, 5… até 233 e aplica XOR a cada byte.\n'
+                     '3. Em Resultados, confira se a mensagem começa com PMERJ{.')
+        self.status.set('Criptograma do desafio carregado. Clique em Converter.')
+
+    def load_hash_example(self):
+        self.input_text.delete('1.0', 'end')
+        self.input_text.insert('1.0', '2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae')
+        self.explain('Clique em Identificar formato do hash. O valor tem 64 caracteres hexadecimais.')
+
+    def open_aes_modes(self):
+        from ctf_aes_modes import AES_MODES, aes_example, aes_transform, mode_hints
+
+        dialog = tk.Toplevel(self)
+        dialog.title('CTF · Modos AES e exemplos')
+        dialog.geometry('820x680')
+        dialog.transient(self)
+        frame = ttk.Frame(dialog, padding=12)
+        frame.pack(fill='both', expand=True)
+
+        detection = self.tab_group(frame, 'Identificar pelo código ou enunciado')
+        source = ScrolledText(detection, height=4, wrap='word')
+        source.pack(fill='x')
+        status = tk.StringVar()
+        mode = self.field(frame, 'Modo AES', 'CBC', choices=list(AES_MODES))
+        key = self.field(frame, 'Chave em hexadecimal')
+        encrypted = self.field(frame, 'Criptograma em hexadecimal')
+        iv = self.field(frame, 'IV, nonce, contador inicial ou tweak em hexadecimal')
+        tag = self.field(frame, 'Tag separada em hexadecimal, se informada')
+        aad = self.field(frame, 'AAD em hexadecimal, se informado')
+        padding = tk.BooleanVar()
+        ttk.Checkbutton(frame, text='Remover PKCS#7', variable=padding).pack(anchor='w')
+
+        def identify():
+            selected, hint = mode_hints(source.get('1.0', 'end-1c'))
+            if selected is not None:
+                mode.set(selected)
+            status.set(hint)
+
+        source.bind('<<Paste>>', lambda _event: source.after_idle(identify))
+
+        def example():
+            try:
+                values = aes_example(mode.get())
+            except ValueError as exc:
+                status.set(str(exc))
+                return
+            for field, value in zip((key, encrypted, iv, tag, aad, padding), values):
+                field.set(value)
+            status.set(f'Exemplo fictício de {mode.get()} carregado. Clique em Decifrar.')
+
+        def decrypt():
+            try:
+                decoded = aes_transform(mode.get(), key.get(), encrypted.get(), iv.get(),
+                                        tag.get(), aad.get(), padding.get())
+            except ValueError as exc:
+                status.set(str(exc))
+                return
+            try:
+                value = decoded.decode('utf-8')
+            except UnicodeDecodeError:
+                value = 'Saída em hexadecimal: ' + decoded.hex()
+            output.configure(state='normal')
+            output.delete('1.0', 'end')
+            output.insert('1.0', value)
+            output.configure(state='disabled')
+            status.set('Decifração concluída.')
+
+        ttk.Button(detection, text='Identificar modo', style='CtfInfo.TButton',
+                   command=identify).pack(anchor='w', pady=(4, 0))
+        actions = ttk.Frame(frame)
+        actions.pack(fill='x', pady=6)
+        for label, callback, style in (
+            ('Carregar exemplo', example, 'CtfExample.TButton'),
+            ('Decifrar', decrypt, 'CtfRun.TButton'),
+            ('Guia de codificação', lambda: self.show_full_guide('Codificação'), 'CtfInfo.TButton'),
+        ):
+            ttk.Button(actions, text=label, style=style, command=callback).pack(side='left', padx=(0, 6))
+        ttk.Label(frame, textvariable=status, wraplength=740).pack(anchor='w')
+        output = ScrolledText(frame, state='disabled', height=4, wrap='word')
+        output.pack(fill='both', expand=True, pady=(6, 0))
+        return dialog
+
+    def load_aes_numeric_example(self):
+        import hashlib
+        from ctf_aes_modes import aes_transform
+
+        seed, known, iv = 'curso-exemplo', 'PrimeiroBloco123', '0123456789012345'
+        key = hashlib.sha1(seed.encode()).digest()[:16]
+        message = (known + ' CTF{cbc_iv_numerico}').encode()
+        try:
+            encrypted = aes_transform('CBC', key.hex(), message.hex(), iv.encode().hex(),
+                                      pkcs7=True, encrypt=True)
+        except ValueError as exc:
+            self.status.set(str(exc))
+            return
+        self.aes_seed.set(seed)
+        self.aes_known.set(known)
+        self.aes_ciphertext.set(encrypted.hex())
+        self.status.set('Exemplo carregado. Clique em Decifrar AES-CBC.')
+
+    def decode_aes_cbc(self):
+        from ctf_aes_cbc import recovery_report
+
+        seed, known, ciphertext = self.aes_seed.get(), self.aes_known.get(), self.aes_ciphertext.get()
+        self.local(lambda: recovery_report(seed, known, ciphertext))
+
+    def show_aes_cbc_script(self):
+        script = Path(__file__).with_name('ctf_aes_cbc.py')
+        backend = script.with_name('ctf_aes_modes.py')
+        command = shell_command(['python3', str(script), 'SEMENTE', 'TEXTO_INICIAL', 'HEX'])
+        return show_document(
+            self, 'AES-CBC · Script e comando',
+            'Use python3-cryptography. Ao copiar para outra VM, mantenha os dois arquivos Python na mesma pasta.',
+            command + '\n\n# ctf_aes_cbc.py\n' + script.read_text(encoding='utf-8')
+            + '\n\n# ctf_aes_modes.py\n' + backend.read_text(encoding='utf-8'))
 
     def decode(self, *, keep_output=False):
         text, operation, key = self.input_text.get('1.0', 'end-1c'), self.operation.get(), self.key.get()
@@ -925,14 +1263,23 @@ class CtfWindow(tk.Toplevel):
         self.local(lambda: transform(text, operation, key, prefix), keep_output=keep_output)
 
     def file_tab(self, frame):
+        self.note(frame, 'Comece pela assinatura e pelo hash. Use a ferramenta específica depois de identificar o tipo da evidência.')
         self.file = self.field(frame, 'Arquivo', browse=True)
-        bar = self.tab_group(frame, 'Inspeção de arquivos')
+        inspection = self.tab_group(frame, 'Inspeção de arquivos')
+        bar = ttk.Frame(inspection)
+        bar.pack(fill='x')
         self.action(bar, 'Assinatura, hash e strings', self.inspect_file)
         self.action(bar, 'Metadados ExifTool', lambda: self.external(
             lambda: ['exiftool', '-G1', '-a', '-s', local_file(self.file.get())]))
 
-        self.action(bar,'Ler resposta HTTP salva',self.read_http_file,'CtfInfo.TButton')
-        special = self.tab_group(frame, 'Imagens e desafios de binário ou código')
+        http_actions = ttk.Frame(inspection)
+        http_actions.pack(fill='x')
+        self.action(http_actions, 'Ler resposta HTTP salva', self.read_http_file, 'CtfInfo.TButton')
+        self.action(http_actions, 'Buscar flag.txt na pasta…', self.find_flag_files, 'CtfInfo.TButton')
+        advanced = tk.BooleanVar(value=False)
+        ttk.Checkbutton(frame, text='Ferramentas especiais de arquivo', variable=advanced,
+                        command=lambda: toggle_special()).pack(anchor='w', pady=(0, 5))
+        special = self.tab_group(frame, 'Esteganografia, XOR e binários')
         image_actions = ttk.Frame(special)
         image_actions.pack(fill='x')
         self.action(image_actions,'Resolver XOR crazyx0r',self.solve_dynamic_challenge,'CtfExample.TButton')
@@ -941,21 +1288,43 @@ class CtfWindow(tk.Toplevel):
         binary_actions.pack(fill='x')
         self.action(binary_actions,'Analisar binário com GDB',self.analyze_binary_gdb,'CtfInfo.TButton')
         self.action(binary_actions,'Terminal interativo GDB',self.open_gdb_terminal,'CtfExample.TButton')
-        sample = self.tab_group(frame, 'Exemplos')
-        self.example_buttons(sample, 'file')
-        self.action(sample,'Carregar exemplo HTTP',self.load_http_example,'CtfExample.TButton')
+        practice = self.example_buttons(frame, 'file', additional={'Flag em subpasta': self.load_flag_example})
+        special.pack_forget()
+
+        def toggle_special():
+            if advanced.get():
+                special.pack(fill='x', pady=(0, 6), before=practice)
+            else:
+                special.pack_forget()
+            self.schedule_tab_fit()
 
     def read_http_file(self, *, keep_output=False):
         path = self.file.get()
         self.local(lambda: http_file_report(path), keep_output=keep_output)
+
+    def inspect_hash(self):
+        value = self.input_text.get('1.0', 'end-1c')
+        self.local(lambda: hash_format_report(value))
+
+    def find_flag_files(self):
+        if self.busy:
+            return
+        directory = filedialog.askdirectory(parent=self, title='Selecione a pasta das evidências')
+        if directory:
+            self.local(lambda: flag_folder_report(directory))
+
+    def load_flag_example(self):
+        self.local(lambda: flag_folder_report(self.examples.files() / 'flags'))
 
     def load_http_example(self):
         if self.busy:
             return
         try:
             self.file.set(str(self.examples.files()/'resposta.http.txt'))
+            self.select_tab('Arquivos')
             self.explain('Clique em Ler resposta HTTP salva. Leia X-Lab-Trace na seção CABEÇALHOS. '
                          'O valor é a flag do desafio Cabeçalho suspeito.')
+            self.status.set('Exemplo carregado em Arquivos. Use Ler resposta HTTP salva.')
         except OSError as exc:
             messagebox.showerror('Exemplo HTTP',str(exc),parent=self)
 
@@ -1023,6 +1392,7 @@ class CtfWindow(tk.Toplevel):
         return self.gdb_console_window
 
     def logs_tab(self, frame):
+        self.note(frame, 'Abra um log salvo. Use um termo como user=ana para ver eventos relacionados e comparar horários.')
         self.log = self.field(frame, 'Arquivo de log', browse=True)
         bar = self.tab_group(frame, 'Filtro e agrupamento')
         self.query = self.field(bar, 'Texto a procurar (opcional)')
@@ -1036,6 +1406,7 @@ class CtfWindow(tk.Toplevel):
         self.local(lambda: log_report(path, query), keep_output=keep_output)
 
     def ports_tab(self, frame):
+        self.note(frame, 'Use os resultados para distinguir porta aberta, fechada e filtrada. Os exemplos abaixo usam inventários fictícios.')
         target = self.tab_group(frame, 'Alvo e portas do laboratório')
         self.host = self.field(target, 'Host ou IP', '127.0.0.1')
         self.ports = self.field(target, 'Portas ou intervalo', '8780-8789')
@@ -1048,20 +1419,24 @@ class CtfWindow(tk.Toplevel):
         self.external(lambda: nmap_command(self.host.get(),self.ports.get()))
 
     def web_tab(self, frame):
+        self.note(frame, 'Informe o endereço entregue no enunciado. Para evidências já salvas, use Arquivos e leia a resposta HTTP.')
         lab = self.tab_group(frame, 'Instância do laboratório')
         self.lab_address = self.field(lab, 'IP e porta (opcional)', '')
         lab_actions = ttk.Frame(lab)
         lab_actions.pack(fill='x')
         self.action(lab_actions, 'Abrir instância', self.open_ctf_lab_address, 'CtfInfo.TButton')
-        self.action(lab_actions, 'Colar pistas', self.show_ctf_clues, 'CtfNav.TButton')
-        self.url = self.field(frame, 'URL do site', 'http://127.0.0.1:8765/')
+        self.url = self.field(frame, 'URL do site', '')
         access = ttk.Frame(frame)
         access.pack(fill='x', pady=(0, 8))
         self.action(access, 'Abrir no navegador', self.open_browser)
-        self.action(access, 'Revisar IDOR/BOLA', self.review_object_access, 'CtfInfo.TButton')
+        self.action(access, 'Revisar IDOR/BOLA', lambda: self.select_tab('Revisão IDOR/BOLA'), 'CtfInfo.TButton')
+        self.action(access, 'Links e sitemaps', self.open_links_tab, 'CtfInfo.TButton')
         tools = ttk.LabelFrame(frame, text='Ferramentas do exercício', padding=6)
         tools.pack(fill='x')
         self.cookie = self.field(tools, 'Cookie opcional', '')
+        self.web_connect_ip = self.field(tools, 'IP da VM (opcional)', '')
+        self.note(tools, 'Para consultar um caminho conhecido, inclua-o na URL. Se o nome do site não resolver no Kali, '
+                         'preencha o IP da VM para a operação Resposta e cabeçalhos.')
         self.web_mode = self.field(tools, 'Operação', 'Resposta e cabeçalhos', choices=[
             'Resposta e cabeçalhos', 'SQLmap', 'Dalfox (XSS)'])
         bar = ttk.Frame(tools); bar.pack(fill='x')
@@ -1074,6 +1449,170 @@ class CtfWindow(tk.Toplevel):
         self.action(bar,'Montar URL com parâmetro',self.build_query,'CtfInfo.TButton')
         self.example_buttons(frame, 'web')
 
+    def open_links_tab(self):
+        self.links_url.set(self.url.get())
+        self.links_ip.set(self.web_connect_ip.get())
+        self.select_tab('Links e sitemaps')
+
+    def links_tab(self, frame):
+        self.links_url = self.field(frame, 'URL completa')
+        self.links_ip = self.field(frame, 'IP da VM (opcional)')
+        self.action(frame, 'Ler links da URL', self.read_published_links)
+        self.action(frame, 'Abrir HTML ou sitemap XML…', self.inspect_saved_html)
+        self.action(frame, 'Exemplo de HTML', self.load_html_example, 'CtfExample.TButton')
+        self.action(frame, 'Exemplo de sitemap XML',
+                    lambda: self.local(lambda: sitemap_route_report(self.examples.files() / 'sitemap.xml')),
+                    'CtfExample.TButton')
+
+    def read_published_links(self):
+        url, address = self.links_url.get().strip(), self.links_ip.get()
+        self.local(lambda: published_links_report(url, connect_ip=address))
+
+    def http_client_tab(self, frame):
+        self.note(frame, 'Envie uma consulta para uma URL conhecida. O painel Resultados mostra a resposta que você pode salvar para comparar depois.')
+        self.http_url = self.field(frame, 'URL completa')
+        self.http_method = self.field(frame, 'Método', 'GET', choices=['GET', 'HEAD'])
+        self.http_accept = self.field(frame, 'Accept', '*/*', choices=['*/*', 'application/json', 'text/html', 'text/plain'])
+        self.http_ip = self.field(frame, 'IP da VM (opcional)')
+        self.action(frame, 'Enviar consulta', lambda: self.external(self.http_check_arguments))
+        self.action(frame, 'Exemplo HTTP local', self.load_http_client_example, 'CtfExample.TButton')
+        self.action(frame, 'Revisar duas respostas', lambda: self.select_tab('Revisão IDOR/BOLA'), 'CtfInfo.TButton')
+
+    def load_http_client_example(self):
+        try:
+            port = self.examples.start()
+        except OSError as exc:
+            messagebox.showerror('Exemplo HTTP', str(exc), parent=self)
+            return
+        self.http_url.set(f'http://127.0.0.1:{port}/perfil')
+        self.http_method.set('GET')
+        self.http_accept.set('text/html')
+        self.http_ip.set('')
+        self.status.set('Clique em Enviar consulta. Procure HTTP 200, Content-Type e Conta aluno no corpo.')
+
+    def http_check_arguments(self, *, default_url=''):
+        return http_check_command(self.http_url.get().strip() or default_url, self.http_method.get(),
+                                  self.http_accept.get(), connect_ip=self.http_ip.get())
+
+    def access_review_tab(self, frame):
+        for step in TOOL_GUIDES['Revisão IDOR/BOLA'][1].splitlines():
+            self.note(frame, step)
+        self.action(frame, 'Comparar respostas salvas…', self.review_object_access)
+        self.action(frame, 'Exemplo de acesso recusado',
+                    lambda: self.review_object_access(example=True), 'CtfExample.TButton')
+
+    def hashes_tab(self, frame):
+        self.note(frame, 'Cole o conteúdo ou abra um arquivo de texto. A extração mantém uma ocorrência de cada candidato.')
+        self.hash_input = ScrolledText(frame, height=7, wrap='word')
+        self.hash_input.pack(fill='x')
+        self.include_hex_hashes = tk.BooleanVar(value=True)
+        ttk.Checkbutton(frame, text='Incluir candidatos em hexadecimal', variable=self.include_hex_hashes).pack(anchor='w')
+        actions = ttk.Frame(frame)
+        actions.pack(fill='x')
+        self.action(actions, 'Abrir texto…', self.open_hash_text, 'CtfInfo.TButton')
+        self.action(actions, 'Extrair hashes', self.show_extracted_hashes)
+        self.action(actions, 'Salvar só hashes…', self.save_extracted_hashes, 'CtfInfo.TButton')
+        sha = self.tab_group(frame, 'Conferir um texto conhecido com SHA')
+        self.sha_text = ScrolledText(sha, height=3, wrap='word')
+        self.sha_text.pack(fill='x')
+        self.sha_algorithm = self.field(sha, 'Algoritmo', 'SHA-256',
+                                        choices=['SHA-1', 'SHA-256', 'SHA-384', 'SHA-512'])
+        self.sha_expected = self.field(sha, 'Digest esperado (opcional)')
+        self.action(sha, 'Calcular e conferir', self.calculate_sha_text)
+        self.action(frame, 'Exemplo de extração e SHA', self.load_hashes_example, 'CtfExample.TButton')
+
+    def load_hashes_example(self):
+        digest = 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad'
+        self.hash_input.delete('1.0', 'end')
+        self.hash_input.insert('1.0', f'Arquivo: amostra.txt\nSHA-256: {digest}\nRepetição: {digest}')
+        self.include_hex_hashes.set(True)
+        self.sha_text.delete('1.0', 'end')
+        self.sha_text.insert('1.0', 'abc')
+        self.sha_algorithm.set('SHA-256')
+        self.sha_expected.set(digest)
+        self.status.set('Extraia os hashes para ver um único valor. Em Calcular e conferir, o texto abc deve corresponder.')
+
+    def calculate_sha_text(self):
+        text = self.sha_text.get('1.0', 'end-1c')
+        algorithm, expected = self.sha_algorithm.get(), self.sha_expected.get()
+        self.local(lambda: sha_text_report(text, algorithm, expected))
+
+    def open_hash_text(self):
+        path = filedialog.askopenfilename(parent=self, title='Selecione um arquivo de texto')
+        if path:
+            try:
+                text = read_hash_text(path)
+            except (OSError, ValueError) as exc:
+                messagebox.showerror('Abrir texto', str(exc), parent=self)
+                return
+            self.hash_input.delete('1.0', 'end')
+            self.hash_input.insert('1.0', text)
+
+    def show_extracted_hashes(self):
+        text = self.hash_input.get('1.0', 'end-1c')
+        include_hex = self.include_hex_hashes.get()
+        self.local(lambda: '\n'.join(extract_hashes(text, include_hex=include_hex))
+                   or 'Nenhum candidato encontrado.')
+
+    def save_extracted_hashes(self):
+        try:
+            hashes = extract_hashes(self.hash_input.get('1.0', 'end-1c'), include_hex=self.include_hex_hashes.get())
+            if not hashes:
+                self.status.set('Nenhum candidato para salvar.')
+                return
+            path = filedialog.asksaveasfilename(parent=self, defaultextension='.txt',
+                                               filetypes=[('Texto', '*.txt')])
+            if path:
+                Path(path).write_text('\n'.join(hashes) + '\n', encoding='utf-8')
+                self.status.set(f'{len(hashes)} candidatos salvos.')
+        except (OSError, ValueError) as exc:
+            messagebox.showerror('Salvar hashes', str(exc), parent=self)
+
+    def audit_tool_tab(self, frame, name):
+        self.note(frame, TOOL_GUIDES[name][0])
+        self.action(frame, 'Abrir guia passo a passo', self.show_help, 'CtfInfo.TButton')
+        example = {
+            'John': ('Relatório fictício: 1 hash carregado, 0 resultados salvos.\n\n'
+                     '1. Confira o prefixo do hash, como $6$ para SHA-512 crypt.\n'
+                     '2. O formato foi reconhecido, mas o relatório não contém resultado salvo para esse hash.'),
+            'Hydra': ('Log fictício de autenticação\n10:00 ana FAIL\n10:01 ana FAIL\n10:02 ana BLOQUEADO\n\n'
+                      '1. Em Logs, filtre por ana.\n2. Compare a sequência de eventos com a política esperada.'),
+        }[name]
+        self.action(frame, 'Exemplo de leitura de resultado', lambda: self.explain(example), 'CtfExample.TButton')
+        callback = self.tool_actions.get(name)
+        if callback:
+            self.action(frame, f'Abrir {name}', callback)
+
+    def mission_guide_tab(self, frame):
+        from ctf_manual import ELO_FRAGIL_MISSIONS
+
+        self.action(frame, 'Ler roteiro PDF…', self.choose_pdf_guide)
+        self.action(frame, 'Exemplo de enunciado com arquivo', self.load_clues_example, 'CtfExample.TButton')
+        self.action(frame, 'Roteiro da prova offline',
+                    lambda: self.show_full_guide('Roteiro da prova offline'), 'CtfInfo.TButton')
+        for title in ELO_FRAGIL_MISSIONS:
+            self.action(frame, title, lambda section=title: self.show_full_guide(section), 'CtfInfo.TButton')
+
+    def choose_pdf_guide(self):
+        if self.busy:
+            return
+        path = filedialog.askopenfilename(parent=self, title='Selecione o roteiro', filetypes=[('PDF', '*.pdf')])
+        if path:
+            self.open_local_evidence(None, path)
+
+    def load_html_example(self):
+        self.local(lambda: html_route_report(self.examples.files() / 'rotas.html'))
+
+    def inspect_saved_html(self):
+        if self.busy:
+            return
+        path = filedialog.askopenfilename(
+            parent=self, title='Selecione o HTML ou sitemap XML salvo',
+            filetypes=[('HTML ou sitemap XML', '*.html *.htm *.xml'), ('Todos os arquivos', '*')])
+        if path:
+            report = sitemap_route_report if Path(path).suffix.lower() == '.xml' else html_route_report
+            self.local(lambda: report(path))
+
     def open_ctf_lab_address(self):
         address = self.lab_address.get().strip()
         try:
@@ -1082,31 +1621,32 @@ class CtfWindow(tk.Toplevel):
             self.status.set(str(exc))
             return
         webbrowser.open(url)
-        self.status.set('Instância aberta no navegador. Use Ctrl+D para abrir o terminal da IA.')
+        self.status.set('Instância aberta no navegador.')
 
     def web_address(self):
         value = self.url.get().strip()
         if value.startswith('//'):
             value = 'https:' + value
         elif value and '://' not in value:
-            value = 'https://' + value
+            host = urlsplit('//' + value).hostname or ''
+            scheme = 'http' if host.rstrip('.').endswith('.test') else 'https'
+            value = f'{scheme}://{value}'
         return target_url(value)
 
-    def review_object_access(self):
-        try:
-            url = target_url(self.url.get())
-        except ValueError as exc:
-            messagebox.showerror('Confira a URL', str(exc), parent=self)
-            return
+    def web_arguments(self, url):
+        mode = self.web_mode.get()
+        connect_ip = self.web_connect_ip.get() if mode == 'Resposta e cabeçalhos' else ''
+        return web_command(mode, url, self.cookie.get(), connect_ip=connect_ip)
+
+    def review_object_access(self, *, example=False):
         panel = tk.Toplevel(self)
         panel.title('Revisar IDOR/BOLA')
         panel.geometry('850x650')
         panel.transient(self)
         frame = ttk.Frame(panel, padding=12)
         frame.pack(fill='both', expand=True)
-        self.note(frame, f'Serviço em revisão: {url}')
-        self.note(frame, 'Cole as respostas HTTP completas, incluindo a linha de status, '
-                         'para a mesma operação e o mesmo objeto.')
+        self.note(frame, 'Cole ou carregue as duas respostas completas, da linha HTTP até o corpo. '
+                         'Use evidências da mesma operação e do mesmo objeto.')
         inputs = []
         for label in ('Resposta da conta autorizada', 'Resposta da conta que deveria receber recusa'):
             group = ttk.LabelFrame(frame, text=label, padding=6)
@@ -1117,6 +1657,10 @@ class CtfWindow(tk.Toplevel):
             ttk.Button(group, text='Carregar resposta UTF-8…',
                        command=lambda widget=field: self.load_review_response(panel, widget)).pack(anchor='w')
 
+        if example:
+            inputs[0].insert('1.0', 'HTTP/1.1 200 OK\nContent-Type: application/json\n\n{"relatorio": 42}')
+            inputs[1].insert('1.0', 'HTTP/1.1 403 Forbidden\nContent-Type: application/json\n\n{"erro": "Acesso recusado"}')
+
         def compare():
             try:
                 responses = [field.get('1.0', 'end-1c').encode('utf-8') for field in inputs]
@@ -1125,7 +1669,7 @@ class CtfWindow(tk.Toplevel):
                 messagebox.showerror('Confira as respostas', str(exc), parent=panel)
                 return
             panel.destroy()
-            self.explain(f'Serviço em revisão: {url}\n\n{report}')
+            self.explain(report)
             self.status.set('Comparação concluída. Veja o relatório na saída.')
 
         ttk.Button(frame, text='Comparar respostas', command=compare).pack(anchor='w')
@@ -1153,7 +1697,7 @@ class CtfWindow(tk.Toplevel):
                 messagebox.showerror('Confira a URL do site', str(exc), parent=self)
                 return
         if not is_ctf_lab_url(self.url.get()):
-            self.external(lambda: web_command(self.web_mode.get(), self.url.get(), self.cookie.get()))
+            self.external(lambda: self.web_arguments(self.url.get()))
             return
         if self.busy:
             return
@@ -1201,25 +1745,93 @@ class CtfWindow(tk.Toplevel):
         except ValueError as exc:
             messagebox.showerror('URL inválida', str(exc), parent=self)
 
+    def privilege_lab_tab(self, frame):
+        self.note(frame, 'Confira quem pode ler, alterar ou executar um arquivo e compare com a regra da aula. '
+                         'Comece por um dos exemplos.')
+        examples = self.tab_group(frame, 'Exemplos com saída e ficha modelo')
+        self.action(examples, 'Arquivo 0640: acesso esperado', self.load_privilege_example, 'CtfExample.TButton')
+        self.action(examples, 'Arquivo 0666: permissão excessiva',
+                    lambda: self.load_privilege_example(excessive=True), 'CtfExample.TButton')
+        machine = self.tab_group(frame, 'VM da aula')
+        self.privilege_lab_image = self.field(machine, 'Nome ou arquivo da VM', browse=True)
+        self.note(machine, 'Use esse campo para identificar a VM na ficha. Para observar outra VM, '
+                           'execute os comandos de leitura no console dela e cole a saída na ficha.')
+        inventory = self.tab_group(frame, 'Conferências neste Kali')
+        self.action(inventory, 'Identidade e grupos do Kali', lambda: self.run_offline_tool(lambda: ['id']))
+        self.action(inventory, 'Serviços em escuta no Kali', lambda: self.run_offline_tool(lambda: ['ss', '-lntup']))
+        self.privilege_local_path = self.field(inventory, 'Arquivo ou pasta do Kali', browse=True)
+        self.action(inventory, 'Conferir permissões',
+                    lambda: self.run_offline_tool(self.privilege_stat_command))
+        tasks = self.tab_group(frame, 'Ficha de tarefas')
+        self.privilege_lab_notes = ScrolledText(tasks, height=9, wrap='word')
+        self.privilege_lab_notes.pack(fill='x', pady=(0, 6))
+        self.privilege_lab_notes.insert(
+            '1.0', 'Tarefa da aula\n\nPermissões esperadas\n\nResultado observado\n\nCorreção proposta\n')
+        self.action(tasks, 'Salvar ficha…', self.save_privilege_lab)
+
+    def privilege_stat_command(self, *, default_path=''):
+        path = self.privilege_local_path.get().strip()
+        if not path and not default_path:
+            raise ValueError('Selecione um arquivo ou informe o caminho de uma pasta deste Kali.')
+        return ['stat', '--format=%a (%A) · dono=%U · grupo=%G · caminho=%n', '--', path or default_path]
+
+    def load_privilege_example(self, *, excessive=False):
+        mode, bits = ('666', '-rw-rw-rw-') if excessive else ('640', '-rw-r-----')
+        observed = ('Dono, grupo e outros usuários têm leitura e escrita pelo modo do arquivo.'
+                    if excessive else 'A dona lê e escreve. O grupo lê. Outros ficam sem acesso pelo modo do arquivo.')
+        conclusion = ('Permissão excessiva. A ficha deve registrar escrita para o grupo e acesso para outros.'
+                      if excessive else 'As permissões observadas correspondem à regra da aula.')
+        self.explain(
+            'EXEMPLO FICTÍCIO · ARQUIVO DE TREINO\n\n'
+            '1. Regra da aula: Ana lê e escreve, o grupo aula só lê e outros ficam sem acesso.\n'
+            '2. Saída de Conferir permissões ou stat na VM\n'
+            f'{mode} ({bits}) · dono=ana · grupo=aula · caminho=relatorio.txt\n'
+            f'3. Leia os três blocos de permissões: dono, grupo e outros. {observed}\n\n'
+            'FICHA MODELO\n'
+            'Tarefa: revisar as permissões de relatorio.txt.\n'
+            'Esperado: modo 640, dona ana e grupo aula.\n'
+            f'Observado: modo {mode}, dona ana e grupo aula.\n'
+            f'Conclusão: {conclusion}\n'
+        )
+
+    def save_privilege_lab(self):
+        path = filedialog.asksaveasfilename(
+            parent=self, defaultextension='.txt', initialfile='escalada-de-privilegios.txt',
+            filetypes=[('Ficha de tarefas', '*.txt')])
+        if path:
+            image = self.privilege_lab_image.get().strip()
+            notes = self.privilege_lab_notes.get('1.0', 'end-1c')
+            try:
+                Path(path).write_text(f'VM da aula: {image}\n\n{notes}', encoding='utf-8')
+            except OSError as exc:
+                messagebox.showerror('Erro ao salvar ficha', str(exc), parent=self)
+
     def guide_tab(self, frame):
-        planning = self.tab_group(frame, 'Escolher pela evidência')
-        self.note(planning, 'PCAP em Capturas · Base64 ou hexadecimal em Codificação · '
-                            'Imagem ou resposta HTTP salva em Arquivos · Registros em Logs.')
+        self.note(frame, 'Confira as ferramentas já instaladas, prepare os pacotes ou abra os utilitários auxiliares.')
         packages = self.tab_group(frame, 'Pacotes do Kali')
         self.package = self.field(packages, 'Pacote do Kali', 'tshark', choices=[
             'tshark', 'wireshark', 'nmap', 'curl', 'sqlmap', 'dalfox', 'seclists', 'libimage-exiftool-perl'])
         bar = ttk.Frame(packages); bar.pack(fill='x')
         self.action(bar, 'Instalar pacote escolhido', self.install)
-        bar = self.tab_group(frame, 'Material de estudo')
-        self.action(bar, 'Abrir histórias e guias', lambda: webbrowser.open(
-            'https://ctf-lab-estudos-mwkq0dq4.hushedcrab131.chatgpt.site/#guias'))
-        self.action(bar, 'Revisão para a prova', lambda: webbrowser.open(
-            'https://ctf-lab-estudos-mwkq0dq4.hushedcrab131.chatgpt.site/revisao?v=prova'), 'CtfInfo.TButton')
+        self.action(bar, 'Conferir instalações', self.show_offline_tools, 'CtfInfo.TButton')
+        self.action(packages, 'Exemplo de conferência', lambda: self.explain(
+            '1. Clique em Conferir instalações.\n2. curl · /usr/bin/curl significa que o programa foi encontrado.\n'
+            '3. tshark · ausente no PATH indica que é preciso verificar a instalação do pacote.'), 'CtfExample.TButton')
         if self.tool_actions:
             shortcuts = self.tab_group(frame, 'Ferramentas do CyberPM')
             for name, callback in self.tool_actions.items():
                 self.action(shortcuts, 'Abrir '+name, callback, 'CtfInfo.TButton')
-        self.example_buttons(frame, 'guide')
+
+    def show_offline_tools(self):
+        programs = ('ip', 'ss', 'tshark', 'wireshark', 'file', 'strings', 'exiftool',
+                    'xxd', 'unzip', 'gdb', 'steghide', 'curl', 'nmap', 'sqlmap', 'msfconsole', 'john', 'crunch', 'hydra')
+        report = '\n'.join(f'{name} · {shutil.which(name) or "ausente no PATH"}' for name in programs)
+        wordlists = (Path('/usr/share/wordlists/rockyou.txt'),
+                     Path('/usr/share/wordlists/rockyou.txt.gz'))
+        report += '\n\nRockYou nos caminhos padrão do Kali\n'
+        report += '\n'.join(f'{path} · {"presente" if path.is_file() else "ausente"}'
+                            for path in wordlists)
+        show_document(self, 'Ferramentas locais do CTF', 'Programas encontrados no PATH do CyberPM.', report)
 
     def install(self):
         if self.busy:
@@ -1263,6 +1875,8 @@ class CtfWindow(tk.Toplevel):
             try:
                 self.events.put(('evidence-result', callback()))
                 self.events.put(('done', 0))
+            except InterruptedError:
+                self.events.put(('done', 0))
             except (ValueError, OSError, binascii.Error) as exc:
                 self.events.put(('log', f'Não foi possível processar: {exc}'))
                 self.events.put(('done', 1))
@@ -1272,7 +1886,8 @@ class CtfWindow(tk.Toplevel):
         if '\nPassos executados\n' in text:
             self.analysis_trace = text
             self.trace_button.configure(state='normal')
-        flags = dict.fromkeys(FLAG_PATTERN.findall(text))
+        evidence = '\n'.join(line for line in text.splitlines() if not line.startswith('Resposta esperada:'))
+        flags = sorted(dict.fromkeys(FLAG_PATTERN.findall(evidence)), key=lambda flag: not flag.startswith(EXAM_FLAG_PREFIXES))
         self.output.configure(state='normal')
         if flags:
             self.output.insert('end', 'Flags encontradas na evidência\n', 'result')
@@ -1294,6 +1909,7 @@ class CtfWindow(tk.Toplevel):
         self.busy = True
         self.stop_event.clear()
         if not keep_output:
+            self.clear_solver_result()
             self.output.configure(state='normal')
             self.output.delete('1.0', 'end')
             self.output.configure(state='disabled')
@@ -1303,10 +1919,8 @@ class CtfWindow(tk.Toplevel):
         self.status.set('Executando…')
 
     def clear_solver_result(self):
-        self.ai_attempted = False
         self.flag_item = None
         self.solver_result = None
-        self.render_steps([])
         self.flag_value.set('')
         self.flag_card.pack_forget()
         self.analysis_trace = ''
@@ -1347,7 +1961,6 @@ class CtfWindow(tk.Toplevel):
         else:
             self.file.set(path)
         self.select_tab(title)
-        self.solver_route = (title, path)
 
     def show_flag(self, item):
         self.flag_item = item
@@ -1364,23 +1977,9 @@ class CtfWindow(tk.Toplevel):
             except (OSError, tk.TclError) as exc:
                 self.status.set(f'Falha ao copiar: {exc}')
 
-    def open_flag_site(self):
-        try:
-            address = self.lab_address.get().strip()
-            url = ctf_lab_address_url(address) if address and not self.url.get().strip() else self.web_address()
-            webbrowser.open(url)
-        except ValueError as exc:
-            self.status.set(str(exc))
-
-    def ai_source(self):
-        fields = {'Arquivos': self.file, 'Capturas': self.capture, 'Logs': self.log}
-        field = fields.get(self.current_tab)
-        return self.solver_source or (field.get().strip() if field is not None else '')
-
-    def plan_run(self, path, *, first=None, hint=None, force_ai=False, password=None):
-        ai_first = self.ai_auto.get() and Path(path).is_dir()
+    def plan_run(self, path, *, first=None, hint=None):
         self.begin(keep_output=True)
-        self.status.set('Preparando evidências para a IA…' if ai_first else 'Lendo a evidência…')
+        self.status.set('Lendo a evidência…')
 
         def worker():
             def emit(text):
@@ -1388,158 +1987,14 @@ class CtfWindow(tk.Toplevel):
 
             try:
                 result = ctf_autosolve.run_pipeline(
-                    path, self.stop_event, password, first=first, hint=hint,
-                    progress=emit, output=emit, context_only=ai_first)
+                    path, self.stop_event, first=first, hint=hint, progress=emit, output=emit)
             except (OSError, ValueError, RuntimeError, zipfile.BadZipFile) as exc:
                 emit(f'Falha na leitura: {exc}')
                 self.events.put(('done', 1))
             else:
-                if ai_first:
-                    self.events.put(('ai-context', result))
-                else:
-                    self.events.put(('plan-complete', (result, force_ai)))
+                self.events.put(('plan-complete', result))
 
         threading.Thread(target=worker, daemon=True).start()
-
-    def resolve_with_ai(self):
-        if self.busy:
-            return
-        path = self.ai_source()
-        if not path:
-            self.status.set('Abra ou importe a evidência antes de resolver com IA.')
-            return
-        result = self.solver_result
-        if result and Path(result['source']) == Path(path).expanduser().resolve():
-            self.ask_ai(result)
-            return
-        from ctf_import_window import request_zip_password
-        try:
-            proceed, password = request_zip_password(self, path)
-        except (OSError, zipfile.BadZipFile) as exc:
-            self.status.set(str(exc))
-            return
-        if proceed:
-            self.clear_solver_result()
-            self.solver_files = {Path(path).name: (self.current_tab, Path(path))}
-            hint = {'Capturas': 'capture', 'Logs': 'log'}.get(self.current_tab)
-            self.plan_run(path, force_ai=True, password=password, hint=hint)
-
-    def maybe_consult_ai(self):
-        if (self.ai_auto.get() and not self.ai_attempted
-                and ctf_autosolve.verdict(self.solver_result) != 'confirmada'):
-            self.ask_ai(self.solver_result)
-
-    def ask_ai(self, result):
-        config = load_config()
-        if not config.get('api_key'):
-            self.status.set('Pressione Ctrl+L para configurar a chave API.')
-            return
-        self.ai_attempted = True
-        self.begin(keep_output=True)
-        self.status.set('Consultando a IA…')
-
-        def worker():
-            try:
-                answer = ctf_autosolve.ai_solve(result['source'], config, result)
-            except (OSError, ValueError, RuntimeError, KeyError, IndexError, TypeError) as exc:
-                detail = f'HTTP {exc.code}' if hasattr(exc, 'code') else str(exc)
-                self.events.put(('log', f'Falha na consulta de IA: {detail}\n'))
-                self.events.put(('done', 1))
-            else:
-                self.events.put(('solver-complete', answer))
-
-        threading.Thread(target=worker, daemon=True).start()
-
-    def step_path(self, step):
-        tool = step['tool']
-        if step['file']:
-            entry = self.solver_files.get(step['file'])
-            return entry[1] if entry and entry[0] == tool else None
-        matches = [path for route, path in self.solver_files.values() if route == tool]
-        if len(matches) == 1:
-            return matches[0]
-        return None
-
-    def replay_step(self, step):
-        if self.busy:
-            return
-        path = self.step_path(step)
-        if not path:
-            self.status.set('O passo precisa indicar um arquivo da importação.')
-            return
-        tool, fields = step['tool'], step['fields']
-        options = {
-            'Capturas': {'mode': self.capture_mode, 'filter': self.display_filter, 'stream': self.stream},
-            'Logs': {'query': self.query},
-            'Codificação': {'operation': self.operation, 'key': self.key, 'prefix': self.known_prefix},
-        }
-        choices = {
-            'mode': ('Consultas DNS', 'Conversa TCP', 'Resumo filtrado'),
-            'operation': ('Base64 → texto', 'Texto → Base64', 'Hexadecimal → texto',
-                          'Texto → hexadecimal', 'XOR de um byte', 'Descobrir chave XOR'),
-        }
-        for name, value in fields.items():
-            if name in choices and value not in choices[name]:
-                self.status.set(f'Opção inválida no passo: {name}.')
-                return
-        self.route_evidence(tool, str(path))
-        for name, value in fields.items():
-            options[tool][name].set(value)
-        if step['action'] == 'Metadados ExifTool':
-            self.run_offline_tool(lambda: ['exiftool', '-G1', '-a', '-s', local_file(str(path))],
-                                  keep_output=True)
-        elif step['action'] == 'Ler resposta HTTP salva':
-            self.read_http_file(keep_output=True)
-        else:
-            self.run_primary(tool, keep_output=True)
-
-    def render_steps(self, steps):
-        for child in self.steps_frame.winfo_children():
-            child.destroy()
-        if not steps:
-            self.steps_frame.pack_forget()
-            return
-        self.steps_frame.pack(fill='x', pady=(0, 8), before=self.output)
-        for index, step in enumerate(steps, 1):
-            row = ttk.Frame(self.steps_frame)
-            row.pack(fill='x', pady=2)
-            text = f'{index}. {step["explain"]}'
-            ttk.Label(row, text=text, wraplength=300, justify='left').pack(side='left', fill='x', expand=True)
-            if step['action'] and self.step_path(step):
-                ttk.Button(row, text=step['action'],
-                           command=lambda item=step: self.replay_step(item)).pack(side='right', padx=4)
-
-    def show_ai_answer(self, answer):
-        if self.stop_event.is_set():
-            return
-        lines = ['Assistente · resolução']
-        flag = answer['flag']
-        if flag:
-            origin, block = ctf_autosolve.flag_excerpt(self.solver_result or {}, flag)
-            verified = answer.get('verification', 'literal' if answer['encontrada'] else 'nao_encontrada')
-            label = {'literal': 'confirmada na evidência local',
-                     'decodificada': 'verificada por decodificação local'}.get(
-                         verified, 'hipótese sem confirmação local')
-            origin = answer.get('where') or origin
-            block = answer.get('excerpt') or block
-            lines.append(f'FLAG  {flag} · {label} · confiança {answer["confidence"]}')
-            if block:
-                lines += ['', f'Onde estava ({origin})', block]
-            self.show_flag({'flag': flag, 'origin': label, 'score': ctf_autosolve.score_flag(flag)})
-            self.status.set(f'Candidata da IA: {label}.')
-        else:
-            lines.append('O assistente não identificou uma candidata.')
-            self.status.set(lines[-1])
-        if answer['reasoning']:
-            lines.extend(['', 'Como a flag foi investigada', answer['reasoning']])
-        steps = [ctf_autosolve.clean_step(step) if isinstance(step, str) else step for step in answer['steps']]
-        if steps:
-            lines.extend(['', 'Como repetir na ferramenta'])
-            lines.extend(f'{index}. {step["explain"]}' for index, step in enumerate(steps, 1))
-        if answer['next']:
-            lines.extend(['', 'Próximo passo', answer['next']])
-        self.render_steps(steps)
-        self.append_output('\n\n' + '\n'.join(lines) + '\n')
 
     def append_output(self, text):
         self.output.configure(state='normal')
@@ -1570,12 +2025,9 @@ class CtfWindow(tk.Toplevel):
             elif kind == 'ctf-flags':
                 if not self.stop_event.is_set():
                     self.show_ctf_flags(value)
-            elif kind in ('done', 'plan-complete', 'solver-complete', 'ai-context'):
-                context = value if kind == 'ai-context' else None
-                local, force_ai = value if kind == 'plan-complete' else (None, False)
-                answer = value if kind == 'solver-complete' else None
-                if kind != 'done':
-                    value = 0
+            elif kind in ('done', 'plan-complete'):
+                local = value if kind == 'plan-complete' else None
+                value = 0 if kind == 'plan-complete' else value
                 self.busy = False
                 for button in self.buttons:
                     button.configure(state='normal')
@@ -1588,21 +2040,13 @@ class CtfWindow(tk.Toplevel):
                 self.pending_extract = self.retry_after_install = self.open_gdb_after_install = None
                 if value != 0 or self.stop_event.is_set():
                     continue
-                if context is not None:
-                    self.solver_result = context
-                    self.ask_ai(context)
                 if local is not None:
                     self.show_solve_result(local)
+                    self.output.see('1.0')
                     if ctf_autosolve.verdict(local) == 'confirmada':
                         self.status.set('Flag encontrada na leitura local. Confira a origem.')
                     else:
                         self.status.set('Leitura concluída. Confira o roteiro no terminal.')
-                    if force_ai:
-                        self.ask_ai(local)
-                    else:
-                        self.maybe_consult_ai()
-                if answer is not None:
-                    self.show_ai_answer(answer)
                 if extracted and Path(extracted).is_file():
                     self.file.set(extracted)
                     self.after(100, self.inspect_file)
@@ -1624,6 +2068,8 @@ class CtfWindow(tk.Toplevel):
     def on_destroy(self, event):
         if event.widget is self:
             self.after_cancel(self.poll_id)
+            if self.fit_tab_job is not None:
+                self.after_cancel(self.fit_tab_job)
             self.stop_event.set()
             self.examples.close()
             terminal = getattr(self, 'gdb_console_window', None)

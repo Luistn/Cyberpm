@@ -24,6 +24,9 @@ printf '%s' '43 54 46 7b' | xxd -r -p
 XOR de um byte
 Use quando o enunciado indicar XOR com uma chave de um byte, como 2a. Cole os bytes em hexadecimal, informe a chave e escolha XOR de um byte. Se você souber o início do texto, como CTF{, escolha Descobrir chave XOR e informe o prefixo. No exemplo, 69 XOR 43 dá 2a. A operação pressupõe a mesma chave em todos os bytes.
 
+XOR Fibonacci
+Escolha Exemplo do desafio Fibonacci e clique em Converter. Para outra pista com a mesma regra, cole o criptograma em hexadecimal e selecione XOR Fibonacci. A operação começa em 1, 1, termina em 233 porque 377 excede um byte e repete esses termos até o fim do criptograma.
+
 AES-CBC com IV numérico
 Use a seção AES-CBC para o exercício que fornece uma semente, os primeiros 16 bytes conhecidos em UTF-8, o criptograma em hexadecimal e a regra de chave SHA-1 truncada a 16 bytes. Cole os três valores nos campos e clique em Decifrar AES-CBC. A ferramenta calcula o IV numérico diretamente, remove o preenchimento PKCS#7 e mostra o código secreto e a mensagem.
 Script e comando abre a versão para terminal. Com python3-cryptography instalado, execute na pasta do CyberPM:
@@ -118,18 +121,24 @@ TOOL_GUIDES = {
         '3. Abra Capturas para reconstruir uma conversa TCP ou usar outro filtro.\n'
         '4. Registre o quadro e o campo que sustentam a resposta.\n'
         '5. Em Praticar com exemplos, escolha Mapa da captura, Nomes consultados no DNS, '
-        'Conexão TCP ao servidor ou Requisição e resposta HTTP. Ao selecionar, a análise roda e mostra a pergunta, a resposta esperada e os quadros.'),
+        'Conexão TCP ao servidor ou Requisição e resposta HTTP. Ao selecionar, a análise roda e mostra a pergunta, a resposta esperada e os quadros.\n'
+        '6. VMs ligadas no VirtualBox consulta o inventário quando o CyberPM roda no hospedeiro. '
+        'Se estiver no Kali convidado, veja o comando para o Windows no resultado e confirme o IP no console do Ubuntu.'),
 
     'Escalada de privilégios': (
-        'Laboratório de permissões Linux com uma VM e um roteiro de tarefas da aula.',
-        '1. Selecione a imagem da VM fornecida na aula e abra-a no hipervisor do computador hospedeiro.\n'
-        '2. Crie um snapshot antes da prática.\n'
-        '3. Na VM da aula, use id para conferir o usuário e os grupos. Para um arquivo indicado '
-        'no enunciado, use stat -- ARQUIVO para conferir o proprietário e as permissões.\n'
-        '4. Registre o enunciado, as permissões esperadas, o resultado observado e a correção proposta. '
-        'Use Salvar ficha para guardar suas anotações.\n'
-        'Identidade e grupos do Kali mostra UID, GID e grupos. Serviços em escuta no Kali mostra '
-        'protocolo, endereço, porta e processo quando disponível. Os botões consultam a máquina que executa o CyberPM.'),
+        'Revise identidade, grupos e permissões no Linux e registre se correspondem à regra da aula.',
+        '1. Abra o exemplo 0640 e compare com 0666. Em 0640, o dono lê e escreve, o grupo só lê e outros ficam sem acesso pelo modo. Em 0666, os três grupos podem ler e escrever.\n'
+        '2. Clique em Identidade e grupos do Kali. Na saída de id, uid é seu usuário, gid é o grupo principal e groups lista os grupos da sessão.\n'
+        '3. Informe um arquivo no campo Arquivo ou pasta do Kali e clique em Conferir permissões. Compare o modo, o dono e o grupo com a regra esperada.\n'
+        '4. Para revisar a VM Ubuntu, abra o console dela e rode id e stat -- CAMINHO no arquivo da atividade. '
+        'Serviços em escuta no Kali lista portas locais, quando isso for relevante para a ficha.\n'
+        '5. Na ficha, registre a regra esperada, o modo observado e qual acesso ficou diferente. Clique em Salvar ficha…'),
+    'Correio e TLS': (
+        'Revise uma captura salva para identificar quadros de correio em claro e negociações TLS.',
+        '1. Clique em Exemplo de correio e TLS para ver como ler o número do quadro, o fluxo TCP, as portas e o tipo de handshake.\n'
+        '2. Selecione um PCAP e clique em Ler metadados do correio. A leitura considera até os 100.000 primeiros quadros e as portas usuais de SMTP, POP3 e IMAP.\n'
+        '3. Agrupe os retornos pelo campo tcp.stream. Quadros SMTP, POP ou IMAP podem aparecer antes de uma negociação TLS no mesmo fluxo.\n'
+        '4. Se houver suspeita de intermediário, compare o nome e o certificado do serviço com uma referência confiável. Uma conexão TLS observada confirma a negociação, e a identidade do servidor requer validação separada.'),
     'Capturas': (
         'TShark / Wireshark · análise de arquivos PCAP e PCAPNG.',
         'Use quando a missão entregar uma captura de rede.\n\n'
@@ -192,8 +201,62 @@ TOOL_GUIDES = {
         'e conferir o que mudou entre as sessões.\n'
         '4. Se o enunciado fornecer um endereço do laboratório, informe-o em URL do site. '
         'Ver comando mostra os campos atuais.\n'
-        'Inspecionar HTML salvo abre o código como texto e lista links, recursos e formulários. '
+        'Na aba Links e sitemaps, abra o HTML ou XML salvo para listar as referências publicadas. '
         'Analise os scripts separadamente para conferir rotas construídas em tempo de execução.'),
+    'Cliente HTTP': (
+        'Consulte uma URL conhecida e leia o status, os cabeçalhos e o corpo.',
+        '1. Cole a URL completa, incluindo http:// ou https:// e o caminho que deseja verificar.\n'
+        '2. Use GET para ver o corpo ou HEAD para ver apenas os cabeçalhos. Selecione application/json em Accept se o serviço documentar uma resposta JSON.\n'
+        '3. Quando o laboratório usar um nome local que não resolve no Kali, preencha IP da VM e mantenha o domínio na URL.\n'
+        '4. Clique em Enviar consulta. Em Resultados, procure a linha HTTP e a linha em branco que separa os cabeçalhos do corpo.\n'
+        '5. Um 200 indica que o servidor processou a consulta. Em 301 ou 302, confira Location. Em 401 ou 403, confira a regra de acesso. Em 404, confira a URL. Se o curl indicar erro de conexão, confira IP, porta e se a VM está ligada.\n'
+        '6. Clique em Salvar saída… para guardar o retorno e compará-lo na aba Revisão IDOR/BOLA.'),
+    'Revisão IDOR/BOLA': (
+        'Compare duas respostas para revisar se o servidor protege cada objeto individualmente.',
+        '1. IDOR/BOLA é uma falha de autorização por objeto. Uma conta recebe dados de um registro que a regra de acesso deveria proteger.\n'
+        '2. Separe duas respostas HTTP já coletadas para a mesma operação e o mesmo registro. Uma deve ser da conta autorizada e a outra da conta que deveria receber recusa.\n'
+        '3. Clique em Comparar respostas salvas… e coloque cada retorno no campo correspondente. Inclua a linha HTTP, os cabeçalhos e o corpo.\n'
+        '4. Clique em Comparar respostas. Se a referência autorizada retornar 200, confira se ela realmente contém o registro.\n'
+        '5. Um 401, 403 ou 404 na outra resposta é compatível com recusa. Se retornar 200, compare os campos do corpo. Uma página de login ou mensagem genérica tem significado diferente de dados do registro protegido.\n'
+        '6. Registre a regra esperada, a identidade das contas de teste e o campo que sustenta sua conclusão.'),
+    'Hashes': (
+        'Separe candidatos a hash de um texto e exporte um valor por linha.',
+        '1. Cole a evidência ou clique em Abrir texto… para carregar um arquivo UTF-8.\n'
+        '2. Deixe Incluir candidatos em hexadecimal ativo para buscar também valores como SHA-256. Desmarque para extrair apenas formatos com prefixo, como bcrypt, Argon2 e crypt do Linux.\n'
+        '3. Clique em Extrair hashes. Em Resultados, aparece uma ocorrência de cada candidato, com salt e parâmetros preservados quando fazem parte do valor.\n'
+        '4. Confira a origem dos valores. Comprimento e caracteres hexadecimais também podem corresponder a identificadores.\n'
+        '5. Clique em Salvar só hashes… para gravar um TXT com um valor por linha.\n'
+        '6. Para verificar um texto conhecido, cole-o na seção SHA, selecione o algoritmo e informe o digest esperado. '
+        'Calcular e conferir usa os bytes UTF-8 exatos, incluindo espaços e quebras de linha. O resultado mostra o digest e se ele coincide.'),
+    'John': (
+        'Confira o formato de hashes locais e leia resultados de auditoria já salvos.',
+        '1. Abra Hashes para separar os candidatos e salvar o TXT. Preserve o arquivo original para consultar o formato de entrada quando necessário.\n'
+        '2. Clique em Abrir John e carregue o exemplo para reconhecer os campos. Um prefixo $6$ indica SHA-512 crypt.\n'
+        '3. Selecione o arquivo correspondente ao resultado de auditoria que você já tem. Use Mostrar resultado para consultar os registros disponíveis.\n'
+        '4. Se a saída indicar que nenhum hash foi carregado, compare o formato selecionado com o prefixo e os campos do arquivo original. '
+        'Se houver hashes reconhecidos sem resultados, confira se o arquivo corresponde à mesma auditoria.'),
+    'Hydra': (
+        'Entenda os resultados de teste de autenticação e revise o que o servidor registrou.',
+        '1. Clique em Abrir Hydra para ver os campos da ferramenta. Serviço, host e porta identificam onde o teste foi registrado.\n'
+        '2. Para revisar um teste já feito, reúna a saída e os logs de autenticação do serviço. Em Logs, filtre pelo usuário da auditoria.\n'
+        '3. Compare os horários da saída com os eventos de falha, recusa, bloqueio e sucesso no servidor. Um timeout indica falha de comunicação e precisa ser analisado separadamente.\n'
+        '4. Se o servidor informa bloqueio ou limitação de frequência, registre o evento junto com o horário e a política esperada.'),
+    'Links e sitemaps': (
+        'Inventarie referências publicadas nos arquivos do site.',
+        '1. Cole a URL completa da página ou do sitemap conhecido e clique em Ler links da URL. Para um domínio local, preencha também o IP da VM se necessário.\n'
+        '2. Para trabalhar com arquivos salvos, clique em Abrir HTML ou sitemap XML. Use os botões Exemplo de HTML e Exemplo de sitemap XML para praticar.\n'
+        '3. Compare os caminhos no resultado e confira se pertencem ao domínio esperado. '
+        'Se o XML listar outros sitemaps, abra as URLs ou os arquivos correspondentes separadamente.\n'
+        '4. Confira uma URL conhecida em Web e sessão → Resposta e cabeçalhos.'),
+    'Guias': (
+        'Consulte o roteiro offline e as dez missões da Operação Elo Frágil.',
+        '1. Escolha uma missão ou clique em Ler roteiro PDF… para abrir um enunciado novo.\n'
+        '2. Em Resultados, confira as ferramentas sugeridas por desafio, abra a aba indicada e use Guia da aba para ver os passos.\n'
+        '3. Confira os candidatos PMERJ{...} contra a evidência original. Para guardar o relatório, clique em Salvar saída…\n'
+        '4. O ícone ✦ abre as opções de enunciado, arquivo e API. Quando o texto aponta para uma única aba, '
+        'Analisar localmente seleciona essa aba. Use Abrir arquivo… na caixa do enunciado para importar a evidência.\n'
+        '5. Para conferir flags literais com o DeepSeek Flash, configure a chave no menu ✦. Chaves sk-or-v1 usam o OpenRouter. '
+        'Use Conferir flags no texto com a API para enviar o trecho colado ao provedor configurado.'),
     'Gerador de listas': (
         'Python 3 · combina palavras e sufixos e exporta uma wordlist UTF-8 para Hydra ou John.',
         'Use para criar candidatas a senha em um exercício.\n\n'

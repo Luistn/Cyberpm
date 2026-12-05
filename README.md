@@ -73,7 +73,7 @@ cd Cyberpm
 ### 4. Instale o comando `cyberpm`
 
 ```bash
-bash instalar.sh
+bash instalar.sh --configurar-path
 ```
 
 O instalador cria um atalho para o executável em `~/.local/bin/cyberpm`. **Mantenha a pasta clonada**, pois o atalho aponta para os arquivos nela.
@@ -81,9 +81,7 @@ O instalador cria um atalho para o executável em `~/.local/bin/cyberpm`. **Mant
 ### 5. Abra um novo terminal e teste
 
 ```bash
-cyberpm --h
-cyberpm --versao
-cyberpm open
+cyberpm
 ```
 
 Se aparecer `cyberpm: command not found`, adicione `~/.local/bin` ao `PATH`. No Kali, que geralmente usa Zsh:
@@ -113,13 +111,22 @@ Na barra lateral, clique em **CTF** para abrir uma bancada independente da varre
 - **Portas** executa Nmap com portas ou intervalos escolhidos, incluindo `8780-8789`.
 - **Web e sessão** consulta respostas com curl e cookie opcional ou executa SQLmap/Dalfox diretamente em uma URL com parâmetros, sem depender da descoberta feita pelas fases.
 - **Gerador de listas** cria candidatas a partir de palavras e sufixos, mostra prévia e exporta em TXT.
-- **Guia e listas** explica as ferramentas e permite instalar os pacotes escolhidos no Kali usando a autenticação do sistema. O SecLists é instalado em `/usr/share/seclists`.
+- **Ferramentas locais** explica as ferramentas e permite instalar os pacotes escolhidos no Kali usando a autenticação do sistema. O SecLists é instalado em `/usr/share/seclists`.
 
 ### Importar CTF externo
 
-Use o botão **Importar CTF externo** para selecionar uma evidência individual, um ZIP ou uma pasta. Arquivos podem ser encaminhados a Capturas, Arquivos, Logs, John (hashes ou wordlist) e Hydra (wordlist). Uma URL pode ser preparada em Web e sessão para você escolher a operação.
+No painel CTF, **Arquivo ou ZIP…**, **Pasta…** e o arrastar e soltar
+iniciam a leitura automática das evidências locais. A importação mostra a
+ferramenta indicada e os comandos em ordem. A leitura roda sem IA, mostra as
+candidatas a flag e registra a origem em **Passos da análise**. Use **Rede**
+para aplicar filtros de ARP, DHCP, DNS, HTTP, TCP e correio a capturas locais.
+Para desafios fornecidos apenas por URL ou VM, importe uma evidência salva,
+como captura PCAP, log ou resposta HTTP.
 
-ZIPs e pastas são copiados para ~/.config/cyberpm/ctf-imports. O importador mostra README.md, README.txt ou enunciado.md/txt e lista os arquivos disponíveis. **Ver comandos de preparação** oferece os comandos do laboratório para leitura e cópia. Inicie o laboratório no terminal seguindo essas instruções; para máquinas virtuais, siga a preparação no VirtualBox indicada pelo autor.
+
+Use **Opções de importação…** para selecionar uma evidência individual, um ZIP ou uma pasta. Arquivos podem ser encaminhados a Capturas, Arquivos, Logs, John (hashes ou wordlist) e Hydra (wordlist). Uma URL pode ser preparada em Web e sessão para você escolher a operação.
+
+ZIPs e pastas são copiados para ~/.config/cyberpm/ctf-imports. O importador mostra README.md, README.txt ou enunciado.md/txt e lista os arquivos disponíveis. **Preparação da VM** oferece os comandos do laboratório para leitura e cópia. Inicie o laboratório no terminal seguindo essas instruções; para máquinas virtuais, siga a preparação no VirtualBox indicada pelo autor.
 
 O limite inicial de extração é 512 MiB e pode ser ajustado na janela. A importação admite até 10.000 entradas. Caminhos que escapam da pasta de destino, links e entradas duplicadas são rejeitados. **Criar pacote modelo** salva um ZIP pequeno para testar a importação.
 
@@ -139,15 +146,21 @@ Se houver uma única pasta na raiz do ZIP, o manifesto e o README também podem 
 
 Em **Arquivos**, Ler resposta HTTP salva separa a linha de status, os cabeçalhos e o corpo de um arquivo de texto. Em **Codificação**, Descobrir chave XOR recupera a chave de um byte a partir de um prefixo conhecido. Em **Web e sessão**, Parâmetro e Valor permitem montar a URL de um teste manual de SQL/XSS antes de executar a requisição ou abrir no navegador.
 
-As oito ferramentas têm botões superiores coloridos. Passe o mouse para consultar o programa usado; a ferramenta também aparece em texto abaixo dos botões. **Como usar no CTF** abre instruções sobre a missão, os campos, a leitura da saída e o envio da flag.
+As abas têm botões superiores coloridos. Passe o mouse para consultar o programa usado. A descrição da aba aparece abaixo dos botões. **Guia da aba** abre as instruções da ferramenta no guia completo.
+
+Em **Estudo → Escalada de privilégios**, selecione a imagem da VM da aula e use **Salvar ficha** para exportar o caminho da imagem e as anotações das tarefas em TXT. Abra a VM no hipervisor do computador hospedeiro.
 
 **Ver comando / código** oferece uma versão copiável com os campos atuais para o terminal do Kali. Capturas, portas e web mostram comandos das ferramentas. Codificação, logs e geração de listas mostram scripts Python independentes, usando a biblioteca padrão. Campos de arquivo vazios usam modelos em MAIÚSCULAS que devem ser substituídos. As janelas John e Hydra também oferecem esses controles. Cookies preenchidos aparecem no comando web quando você abre essa opção.
 
-Cada aba tem **Carregar exemplo** e **Limpar exemplo e saída**. Os exemplos só preenchem os campos quando solicitados; a saída explica o próximo clique e o resultado esperado. Capturas, PNG, logs e listas são criados em uma pasta temporária e removidos ao fechar a janela. Portas e Web iniciam um servidor de treino apenas em 127.0.0.1, com porta escolhida automaticamente, e o encerram ao fechar.
+Nas abas de prática, selecione um exemplo pelo nome da tarefa. A escolha preenche
+os campos e mostra o próximo passo. Em **Rede**, a escolha também lê a captura
+e mostra a resposta esperada. Os exemplos de **Portas** e **Web e sessão** usam
+inventários fictícios ou respostas HTTP salvas. Em **Arquivos**, abra
+**Ferramentas especiais de arquivo** para ver as opções de análise específicas.
 
-**Gerador de listas:** digite palavras-base e sufixos, uma entrada por linha, escolha variantes de maiúsculas e use Gerar prévia. Gerar e salvar .txt exporta todas as candidatas únicas (até 50 mil). Isso cria uma wordlist própria para selecionar no Hydra ou John. O pacote SecLists continua disponível separadamente na aba Guia e listas.
+**Gerador de listas:** digite palavras-base e sufixos, uma entrada por linha, escolha variantes de maiúsculas e use Gerar prévia. Gerar e salvar .txt exporta todas as candidatas únicas (até 50 mil). Isso cria uma wordlist própria para selecionar no Hydra ou John. O pacote SecLists continua disponível separadamente na aba Ferramentas locais.
 
-**John e Hydra** abrem em suas próprias janelas pelo menu principal ou pelos atalhos em Guia e listas. Cada janela tem Carregar exemplo e Limpar exemplo. No John, o exemplo preenche **Colar hash** com um hash SHA-512 crypt e seleciona uma lista de quatro palavras. Clique em **Iniciar** para ver o formato detectado e a senha do exemplo, `caderno42`. No Hydra, o exemplo inicia o formulário local e prepara usuário, porta, campos e quatro senhas; ao iniciar, espere rede2026. Limpar exemplo no Hydra também encerra seu serviço de treino. Os exemplos web são intencionalmente vulneráveis para uso local em aula.
+**John e Hydra** abrem em suas próprias janelas pelo menu principal ou pelos atalhos em Ferramentas locais. Cada janela tem Carregar exemplo e Limpar exemplo. No John, o exemplo preenche **Colar hash** com um hash SHA-512 crypt e seleciona uma lista de quatro palavras. Clique em **Iniciar** para ver o formato detectado e a senha do exemplo, `caderno42`. No Hydra, o exemplo inicia o formulário local e prepara usuário, porta, campos e quatro senhas; ao iniciar, espere rede2026. Limpar exemplo no Hydra também encerra seu serviço de treino. Os exemplos web são intencionalmente vulneráveis para uso local em aula.
 
 As ferramentas externas precisam estar instaladas no ambiente que executa o Cyberpm. O botão **Parar processo** interrompe a execução externa. **Salvar saída** exporta o texto visível. Resultados e respostas podem conter dados da sessão ou do laboratório.
 
@@ -423,7 +436,7 @@ Na v1.2.7, Iniciar teste fica ao lado e antes de Testar login. Passe o mouse sob
 
 ## Subdomínios, WordPress e logs
 
-Depois da fase 1, clique em **Subdomínios**. Selecione um host da lista, marque que ele pertence ao escopo autorizado e clique em **Analisar selecionado**. As fases e o modo atuais serão usados, com saída e relatório por host. A sessão de login anterior é removida ao trocar de host. Analise um subdomínio por vez; a descoberta não confirma que ele está acessível.
+Abra **Subdomínios** para consultar os ativos das análises salvas. Busque por host, IP ou fonte de descoberta. Selecione um ativo para ver os endereços IPv4 e IPv6 observados, marcar o escopo e registrar a revisão. As marcações ficam salvas entre sessões. **Abrir análise salva** abre o relatório selecionado no histórico do ativo. Cada IP tem sua própria marcação de escopo.
 
 Marque **WPScan** e inclua a fase 3 para executar inventário de WordPress, plugins e temas com detecção passiva. O WPScan é instalado quando ausente, respeitando “Não instalar ferramentas”. O tempo máximo é de 180 segundos. Consulte `03_tech/wpscan.stdout` e `wpscan.stderr`, também incluídos no relatório. A detecção passiva pode deixar componentes sem identificar; dados de vulnerabilidades dependem de token/API configurados no próprio WPScan. Não são executados testes de senhas pelo WPScan.
 

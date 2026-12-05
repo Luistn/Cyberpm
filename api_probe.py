@@ -4,6 +4,7 @@ import base64
 import json
 import os
 import time
+from http.client import HTTPException
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit, urljoin, urlencode
@@ -34,7 +35,7 @@ def auth_headers(environ):
 def summarize(body):
     try:
         data = json.loads(body)
-    except (ValueError, UnicodeDecodeError):
+    except (ValueError, RecursionError):
         return 'não JSON'
     if isinstance(data, dict):
         return 'JSON objeto: ' + str(len(data)) + ' campos (valores omitidos)'
@@ -50,7 +51,7 @@ def response_signals(body):
     text = body.decode('utf-8', errors='replace') if isinstance(body, bytes) else body
     try:
         data = json.loads(text)
-    except (ValueError, TypeError):
+    except (ValueError, TypeError, RecursionError):
         data = None
     categories = set()
     stack = [data]
@@ -133,6 +134,8 @@ def probe(opener, url, method, headers, timeout, data=None):
                 result['assessment'] = 'resposta recebida; não comprova vulnerabilidade'
             else:
                 result['assessment'] = 'revisar status HTTP'
+    except HTTPException:
+        result['assessment'] = 'resposta HTTP inválida ou interrompida'
     except (URLError, TimeoutError, OSError, ValueError):
         # Exception text can contain URLs or credentials; keep the report generic.
         result['assessment'] = 'falha de conexão, TLS ou tempo limite'

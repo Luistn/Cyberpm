@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """Cyberpm v1.0.0 — painel moderno, duas colunas, IP/MAC no painel."""
+import ast
 import os, json, queue, re, shutil, subprocess, threading, time, csv, html
 import sys
 import shlex
@@ -8,6 +9,8 @@ from ui import events as ui_events, prefs, process, telegram_client, theme, widg
 from ui.log_model import LogModel, MAX_LINHAS
 from ui.phase_meta import PHASES, ESSENTIAL, BUG_BOUNTY_PHASES
 from gui_helpers import log_tag, scoped_subdomains, report_links, report_path_link, execution_outcome, secret_rows
+from asset_inventory import load_assets
+from ui.asset_inventory import open_asset_inventory
 from startup_screen import WelcomeScreen
 from system_clipboard import write_text
 from terminal_view import configure_terminal, insert_terminal
@@ -29,7 +32,9 @@ ROOT = Path(__file__).resolve().parent
 from update_checker import display_version
 from deepseek_assistant import DeepSeekAssistant
 from ctf_manual import open_ctf_manual
+from ctf_help import HoverTip
 APP_VERSION = display_version(ROOT)
+CTF_ENABLED = False
 CFG = Path.home() / '.config' / 'cyberpm'
 LEGACY_CFG = Path.home() / '.config' / 'pentest-gui'
 PREFS = CFG / 'preferencias.json'
@@ -114,9 +119,24 @@ def findings_inventory(base):
         seen.add((url, method))
         yield 'Inventário de API', f'{url} · método {method}', base / operations
 
-    manifest = '29_js/manifest.tsv'
-    for url in dict.fromkeys(line.split('\t', 1)[0].strip() for line in lines(manifest) if line.strip()):
-        yield 'JavaScript / segredos', f'Arquivo JavaScript · {url}', base / manifest
+    candidates = '06_api/candidatos.txt'
+    for url in dict.fromkeys(line.strip() for line in lines(candidates) if line.strip()):
+        if not is_static_asset(url):
+            yield 'Inventário de API', f'URL candidata · {url}', base / candidates
+
+    results = '06_api/api_resultados.tsv'
+    for row in csv.DictReader(lines(results), delimiter='\t'):
+        url = row.get('url')
+        method = row.get('method')
+        if not url or not method or is_static_asset(url):
+            continue
+        status = row.get('status')
+        parts = [f'{method} {url}']
+        if status and status.isdecimal() and status != '0':
+            parts.append(f'HTTP {status}')
+        if assessment := row.get('assessment'):
+            parts.append(assessment)
+        yield 'Resultado de API', ' · '.join(parts), base / results
 
 def finding_explanation(sev, cat, msg, evidence=''):
     status, reason = classification(sev, cat, msg, evidence)
@@ -195,7 +215,6 @@ class Cyberpm:
         root.option_add('*Text.exportSelection', False)
         self.F=pick_font()
         self.events=queue.Queue(); self.proc=None; self.started=None; self.running=False
-        self.subdomain_scan_queue=[]; self.subdomain_batch_active=False
         self.phase_messages={n:[] for n,_ in PHASES}
         self.output_dir=None; self.phase_rows={}; self.seen_findings=0; self.find_rows={}; self.finished_phases=set(); self.current_phase=None; self.stop_requested=False; self.total_phases=29
         self.status=tk.StringVar(value='Pronto'); self.elapsed=tk.StringVar(value='00:00:00')
@@ -242,14 +261,18 @@ class Cyberpm:
         path = PREFS if PREFS.exists() else LEGACY_CFG / 'preferencias.json'
         data = prefs.carregar(path)
         self.use_proxychains.set(data.get('proxychains', False))
-        try:
-            path=TGCFG if TGCFG.exists() else LEGACY_CFG/'telegram.json'
-            d=json.loads(path.read_text()); self.tg_token.set(d.get('token','')); self.tg_chat.set(d.get('chat',''))
-        except Exception: pass
+        path = TGCFG if TGCFG.exists() else LEGACY_CFG / 'telegram.json'
+        data = prefs.carregar(path)
+        if data:
+            self.tg_token.set(data.get('token') or '')
+            self.tg_chat.set(data.get('chat') or '')
     def save_prefs(self):
         prefs.salvar(PREFS, {'proxychains': self.use_proxychains.get()})
     def save_tg(self):
-        CFG.mkdir(parents=True,exist_ok=True); TGCFG.write_text(json.dumps({'token':self.tg_token.get(),'chat':self.tg_chat.get()}))
+        try:
+            prefs.salvar(TGCFG, {'token': self.tg_token.get(), 'chat': self.tg_chat.get()})
+        except OSError as exc:
+            messagebox.showerror('Configuração do Telegram', str(exc), parent=self.root)
 
     # ───────────────────────── tema moderno ─────────────────────────
     def theme(self):
@@ -279,6 +302,10 @@ class Cyberpm:
         self.content_frame=tk.Frame(self.main_frame,bg=BG)
         self.content_frame.pack(side='left',fill='both',expand=True)
         head=tk.Frame(self.content_frame,bg=BG); head.pack(fill='x',padx=18,pady=(14,8))
+        if CTF_ENABLED:
+            assistant = ttk.Button(head, text='✦', width=3, style='Toolbar.TButton', command=self.open_ctf_assistant)
+            assistant.pack(side='right', padx=(8, 0))
+            HoverTip(assistant, 'Assistente do CTF')
         dot=tk.Canvas(head,width=14,height=14,bg=BG,highlightthickness=0); dot.pack(side='left',pady=2)
         dot.create_oval(2,2,12,12,fill=ACCENT,outline='')
         tk.Label(head,text='Cyberpm',bg=BG,fg=FG,font=(self.F,17,'bold')).pack(side='left',padx=(8,0))
@@ -310,8 +337,14 @@ class Cyberpm:
             window=tk.Toplevel(self.root)
             window.withdraw()
             window.title('Cyberpm - '+title)
-            window.geometry('720x780')
-            window.minsize(600,560)
+            if builder == self.sec_http_methods:
+                width = min(960, window.winfo_screenwidth() - 40)
+                height = min(920, window.winfo_screenheight() - 100)
+                window.geometry(f'{width}x{height}')
+                window.minsize(min(600, width), min(560, height))
+            else:
+                window.geometry('720x780')
+                window.minsize(600,560)
             window.configure(bg=BG)
             window.protocol('WM_DELETE_WINDOW',window.withdraw)
             window.transient(self.root)
@@ -366,25 +399,81 @@ class Cyberpm:
         method = tk.StringVar(value='POST')
         endpoint = tk.StringVar()
         content_type = tk.StringVar(value='application/json')
+        body_status = tk.StringVar()
         result = tk.StringVar()
         window = parent.winfo_toplevel()
 
-        self.lbl(card, 'Método', 0)
+        self.lbl(card, 'Método HTTP exigido pelo endpoint', 0)
         ttk.Combobox(card, textvariable=method, state='readonly',
                      values=('POST', 'PUT', 'DELETE')).grid(row=1, column=0, sticky='ew')
-        self.lbl(card, 'URL completa do endpoint', 2)
+        self.lbl(card, 'URL da rota, incluindo http:// ou https://', 2)
         ttk.Entry(card, textvariable=endpoint).grid(row=3, column=0, sticky='ew')
-        self.lbl(card, 'Content-Type do corpo', 4)
+        self.lbl(card, 'Formato do corpo (use application/json para JSON)', 4)
         ttk.Entry(card, textvariable=content_type).grid(row=5, column=0, sticky='ew')
-        self.lbl(card, 'Corpo da requisição (opcional)', 6)
-        body = tk.Text(card, height=8, wrap='word', bg=PANEL2, fg=FG, insertbackground=FG)
-        body.grid(row=7, column=0, sticky='ew')
+        self.lbl(card, 'Corpo da requisição (preencha se a rota exigir)', 6)
+        editor = tk.Frame(card, bg=PANEL)
+        editor.grid(row=7, column=0, sticky='ew')
+        body = tk.Text(editor, height=20, wrap='word', bg=PANEL2, fg=FG, insertbackground=FG)
+        scrollbar = ttk.Scrollbar(editor, orient='vertical', command=body.yview)
+        body.configure(yscrollcommand=scrollbar.set)
+        scrollbar.pack(side='right', fill='y')
+        body.pack(side='left', fill='both', expand=True)
+
+        def reject_constant(value):
+            raise ValueError(f'{value} não é um valor JSON válido.')
+
+        def parse_body(source):
+            return json.loads(source, parse_constant=reject_constant)
+
+        def show_json_error(error):
+            if isinstance(error, json.JSONDecodeError):
+                body_status.set(f'JSON inválido na linha {error.lineno}, coluna {error.colno}. '
+                                'Confira aspas duplas, true/false em minúsculas e vírgulas.')
+            elif isinstance(error, RecursionError):
+                body_status.set('O JSON tem níveis de aninhamento demais.')
+            else:
+                body_status.set(str(error))
+
+        def format_json():
+            source = body.get('1.0', 'end-1c')
+            if not source.strip():
+                body_status.set('Cole um JSON ou um dicionário Python no campo Corpo.')
+                return
+            if len(source.encode('utf-8')) > 65536:
+                body_status.set('O corpo da requisição deve ter no máximo 64 KiB.')
+                return
+            converted = False
+            try:
+                value = parse_body(source)
+            except json.JSONDecodeError as error:
+                try:
+                    value = ast.literal_eval(source.strip())
+                except (SyntaxError, ValueError, RecursionError):
+                    show_json_error(error)
+                    return
+                converted = True
+            except (ValueError, RecursionError) as error:
+                show_json_error(error)
+                return
+            try:
+                formatted = json.dumps(value, indent=2, ensure_ascii=True, allow_nan=False)
+            except (TypeError, ValueError, RecursionError):
+                body_status.set('O corpo contém valores que não podem ser representados em JSON.')
+                return
+            if len(formatted.encode('utf-8')) > 65536:
+                body_status.set('O JSON formatado ultrapassa o limite de 64 KiB.')
+                return
+            body.replace('1.0', 'end-1c', formatted)
+            body_status.set('Corpo convertido para JSON.' if converted else 'JSON formatado.')
 
         def send():
             url = endpoint.get().strip()
             selected = method.get()
-            data = body.get('1.0', 'end-1c').encode('utf-8') or None
+            source = body.get('1.0', 'end-1c')
+            data = source.encode('utf-8') or None
             media_type = content_type.get().strip()
+            body_status.set('')
+            result.set('')
             try:
                 parsed = urlparse(url)
                 valid_url = (parsed.scheme in ('http', 'https') and parsed.hostname
@@ -402,6 +491,13 @@ class Cyberpm:
             if data and (not media_type or any(not 32 <= ord(char) <= 126 for char in media_type)):
                 result.set('Informe um Content-Type válido para o corpo.')
                 return
+            media_kind = media_type.partition(';')[0].strip().lower()
+            if data and (media_kind == 'application/json' or media_kind.endswith('+json')):
+                try:
+                    parse_body(source)
+                except (ValueError, RecursionError) as error:
+                    show_json_error(error)
+                    return
             if not messagebox.askokcancel('Enviar requisição',
                                           f'{selected} {url}\n\nA requisição pode alterar dados no servidor.',
                                           parent=window):
@@ -436,10 +532,15 @@ class Cyberpm:
             threading.Thread(target=request, daemon=True).start()
             window.after(100, poll)
 
-        button = ttk.Button(card, text='Enviar requisição…', command=send)
-        button.grid(row=8, column=0, sticky='w', pady=8)
-        tk.Label(card, textvariable=result, bg=PANEL, fg=FG, justify='left',
+        actions = tk.Frame(card, bg=PANEL)
+        actions.grid(row=8, column=0, sticky='w', pady=8)
+        ttk.Button(actions, text='Converter para JSON', command=format_json).pack(side='left', padx=(0, 8))
+        button = ttk.Button(actions, text='Enviar requisição…', command=send)
+        button.pack(side='left')
+        tk.Label(card, textvariable=body_status, bg=PANEL, fg=FG, justify='left',
                  wraplength=540).grid(row=9, column=0, sticky='w')
+        tk.Label(card, textvariable=result, bg=PANEL, fg=FG, justify='left',
+                 wraplength=540).grid(row=10, column=0, sticky='w')
 
     def show_main(self):
         self.welcome.pack_forget()
@@ -506,11 +607,24 @@ class Cyberpm:
         ttk.Checkbutton(c,text='Usar proxychains na auditoria web',variable=self.use_proxychains,command=self.save_prefs).grid(row=2,column=0,columnspan=2,sticky='w',pady=(8,0))
 
     def open_ctf(self):
-        messagebox.showinfo(
-            'CTF',
-            'Sem internet.',
-            parent=self.root,
-        )
+        if not CTF_ENABLED:
+            messagebox.showinfo('CTF', 'Sem internet.', parent=self.root)
+            return
+        from ctf_window import CtfWindow
+        window = getattr(self, 'ctf_window', None)
+        if window is not None and window.winfo_exists():
+            window.lift()
+            return
+        assistant = getattr(self, 'deepseek_window', None)
+        if assistant is not None and assistant.winfo_exists():
+            assistant.destroy()
+        self.ctf_window = CtfWindow(self.root, tools={'John': self.open_john, 'Hydra': self.open_hydra})
+
+    def open_ctf_assistant(self):
+        self.open_ctf()
+        window = getattr(self, 'ctf_window', None)
+        if window is not None:
+            window.after_idle(window.show_assistant_menu)
 
     def open_ctf_manual(self, _event=None):
         window = getattr(self, 'ctf_manual_window', None)
@@ -521,40 +635,20 @@ class Cyberpm:
         return 'break' if _event else self.ctf_manual_window
 
     def deepseek_context(self):
-        parts = ['Cyberpm está aberto. Ajude a usar o aplicativo e interpretar a evidência fornecida.']
-        ctf = getattr(self, 'ctf_window', None)
-        if ctf is not None and ctf.winfo_exists():
-            parts.append('Aba CTF selecionada: '+getattr(ctf, 'current_tab', 'desconhecida'))
-            try:
-                parts.append('Saída atual da ferramenta CTF:\n'+ctf.output.get('1.0', 'end-1c')[-18000:])
-            except Exception:
-                pass
-            terminal = getattr(ctf, 'gdb_console_window', None)
-            if terminal is not None and terminal.winfo_exists():
-                try:
-                    parts.append('Sessão e terminal GDB atuais:\n'+terminal.get_context())
-                except Exception:
-                    pass
-            for attribute in ('file', 'capture', 'log', 'url'):
-                value = getattr(ctf, attribute, None)
-                if value is not None:
-                    try:
-                        selected = value.get()
-                        if selected:
-                            parts.append(f'{attribute}: {selected}')
-                    except Exception:
-                        pass
-        else:
-            parts.append('Alvo atual: '+(self.target.get().strip() or '(nenhum)'))
-            if self.output_dir:
-                parts.append('Pasta de resultados atual: '+str(self.output_dir))
-            try:
-                parts.append('Log atual:\n'+self.log.get('1.0', 'end-1c')[-18000:])
-            except Exception:
-                pass
+        parts = ['Cyberpm está aberto. Ajude a usar o aplicativo ou interpretar a evidência fornecida.',
+                 'Alvo atual: ' + (self.target.get().strip() or '(nenhum)')]
+        if self.output_dir:
+            parts.append('Pasta de resultados atual: ' + str(self.output_dir))
+        try:
+            parts.append('Log atual:\n' + self.log.get('1.0', 'end-1c')[-18000:])
+        except tk.TclError:
+            pass
         return '\n\n'.join(parts)
 
     def open_deepseek(self, _event=None, *, credentials=False):
+        for window in (getattr(self, 'ctf_window', None), getattr(self.root, 'ctf_handbook', None)):
+            if window is not None and window.winfo_exists():
+                return 'break' if _event is not None else None
         window = getattr(self, 'deepseek_window', None)
         if window is None or not window.winfo_exists():
             window = self.deepseek_window = DeepSeekAssistant(self.root, self.deepseek_context)
@@ -1131,54 +1225,14 @@ class Cyberpm:
         if p: self.script.set(p)
 
     def open_subdomains(self):
-        if not self.output_dir:
-            return messagebox.showinfo('Subdomínios','Execute a fase 1 para descobrir subdomínios.')
-        folder=Path(self.output_dir)
-        source=folder/'01_recon'/'subs.txt'
+        default_output = Path(os.environ.get('XDG_DATA_HOME') or Path.home()/'.local'/'share')/'cyberpm'/'out'
+        output = os.environ.get('CYBERPM_OUT') or default_output
         try:
-            parent=''
-            metadata=folder/'01_recon'/'dominio_dados.json'
-            if metadata.is_file():
-                try: parent=str(json.loads(metadata.read_text(encoding='utf-8')).get('alvo',''))
-                except (ValueError,OSError,TypeError): pass
-            if not parent:
-                parent=target_host(self.target.get() if '://' in self.target.get() else 'https://'+self.target.get())
-            hosts=scoped_subdomains(source.read_text(encoding='utf-8',errors='replace').splitlines(),parent)
-        except OSError as exc:
-            return messagebox.showwarning('Subdomínios',f'Inventário indisponível: {exc}')
-        except ValueError as exc:
-            return messagebox.showwarning('Subdomínios',f'Domínio de referência inválido: {exc}')
-        w=tk.Toplevel(self.root); w.title('Subdomínios descobertos'); w.geometry('740x480'); w.configure(bg=BG)
-        ttk.Label(w,text='Selecione um ou mais subdomínios. O perfil Bug Bounty executará as fases focadas, incluindo endpoints/API, Nuclei, SQLmap e XSS em cada host. Marque somente hosts autorizados.',wraplength=700).pack(padx=12,pady=12)
-        tree=ttk.Treeview(w,columns=('host',),show='headings',selectmode='extended')
-        tree.heading('host',text=f'{len(hosts)} subdomínios de {parent} — descoberta não confirma disponibilidade')
-        tree.pack(fill='both',expand=True,padx=12)
-        for host in hosts: tree.insert('','end',values=(host,))
-        authorized=tk.BooleanVar(value=False)
-        ttk.Checkbutton(w,text='Todos os subdomínios selecionados fazem parte do meu escopo autorizado',variable=authorized).pack(pady=8)
-        def analyze():
-            if self.running or self.brute_running:
-                return messagebox.showinfo('Execução','Aguarde a análise atual terminar.',parent=w)
-            selected=tree.selection()
-            if not selected or not authorized.get():
-                return messagebox.showwarning('Escopo','Selecione ao menos um subdomínio e marque a autorização.',parent=w)
-            hosts_to_scan=[tree.item(item,'values')[0] for item in selected]
-            self.subdomain_scan_queue=hosts_to_scan[1:]
-            self.subdomain_batch_active=True
-            self.subdomain_previous_phase_sel=set(self.phase_sel)
-            self.subdomain_previous_custom_phases=self.custom_phases
-            self.subdomain_previous_scan_mode=self.scan_mode.get()
-            self.subdomain_previous_bug_bounty_run=getattr(self,'bug_bounty_run',False)
-            self.phase_sel=set(BUG_BOUNTY_PHASES)
-            self.custom_phases=True
-            self.scan_mode.set('Completo')
-            self.target.set('https://'+hosts_to_scan[0])
-            # Credentials for the previous host must not cross host boundaries.
-            self.auth_mode.set('Sem login'); self.session_cookie.set(''); self.auth_secret.set('')
-            self.auth_user.set(''); self.auth_pass.set(''); self.login_url.set('')
-            w.destroy()
-            self.start()
-        ttk.Button(w,text='Analisar selecionados em sequência',command=analyze,style='Start.TButton').pack(pady=10)
+            assets = load_assets((ROOT/'cyberpm-out', output), self.output_dir)
+            open_asset_inventory(self.root, assets, CFG/'inventario-ativos.sqlite3', self._launch_report)
+        except (OSError, ValueError) as exc:
+            messagebox.showwarning('Inventário de ativos', str(exc), parent=self.root)
+
     def toggle_wordlist(self):
         state='normal' if self.use_wordlist.get() else 'disabled'
         self.wordlist_entry.configure(state=state)
@@ -1287,8 +1341,7 @@ class Cyberpm:
             number: tool_lists.get(str(number), type(self).PHASE_TOOLS[number])
             for number, _ in PHASES
         }
-        phases=(set(BUG_BOUNTY_PHASES) if self.subdomain_batch_active else
-                BUG_BOUNTY_PHASES if getattr(self,'bug_bounty_run',False) else self.selected_phases())
+        phases=BUG_BOUNTY_PHASES if getattr(self,'bug_bounty_run',False) else self.selected_phases()
         args=['bash',sc,tgt,'--mode',{'Rápido':'rapido','Completo':'completo','Profundo':'profundo'}[self.scan_mode.get()]]
         if self.auth_mode.get()=='Sessão do navegador' and not self.session_cookie.get():
             return messagebox.showwarning('Autenticação','Primeiro abra o login no navegador e conclua a autenticação.')
@@ -1721,20 +1774,6 @@ class Cyberpm:
                     'O processamento terminou. Revise os achados e os diagnósticos das fases.' if code==0 else
                     'A execução terminou, com fases parciais ou não executadas. Consulte os diagnósticos e resultados preservados.' if getattr(self,'scan_finished',False) and code==1 else
                     f'O processo terminou com código {code}. Consulte o log e os resultados parciais.')
-        if self.subdomain_batch_active and not stopped and self.subdomain_scan_queue:
-            host=self.subdomain_scan_queue.pop(0)
-            self.append_log(f'\n[·] Próximo subdomínio autorizado ({len(self.subdomain_scan_queue)+1} restante(s)): {host}\n')
-            self.target.set('https://'+host)
-            self.root.after(500,self.start)
-            return
-        if self.subdomain_batch_active:
-            self.subdomain_batch_active=False
-            self.subdomain_scan_queue=[]
-            self.phase_sel=getattr(self,'subdomain_previous_phase_sel',set())
-            self.custom_phases=getattr(self,'subdomain_previous_custom_phases',False)
-            self.scan_mode.set(getattr(self,'subdomain_previous_scan_mode','Completo'))
-            self.bug_bounty_run=getattr(self,'subdomain_previous_bug_bounty_run',False)
-            if not stopped: detail+=' A fila de subdomínios autorizados foi concluída.'
         self.notify_finished(title,detail,warning=warning)
 
     def notify_finished(self,title,detail,warning=False):
@@ -1876,6 +1915,10 @@ dl{margin:12px 0}dt{font-weight:700}dd{margin:2px 0 12px}
         coverage=[]
         state_labels={
             'processada':'Processada',
+            'inventario':'Inventário concluído',
+            'heuristica':'Revisão heurística',
+            'manual':'Orientação para etapa manual',
+            'evidencia_ausente':'Inconclusiva por falta de evidência',
             'erro_ou_parcial':'Falha ou resultado parcial',
             'parcial_limite_tempo':'Resultado parcial por limite de tempo',
             'parcial_fonte_externa':'Cobertura parcial — crt.sh',
@@ -1913,6 +1956,29 @@ dl{margin:12px 0}dt{font-weight:700}dd{margin:2px 0 12px}
             folder=self.PHASE_FILES.get(n,('',[]))[0]
             if folder and (base/folder).is_dir():
                 inventory.append('<p>'+report_path_link(folder,base,'Abrir pasta da fase')+'</p>')
+                tool_runs=[]
+                for execution in sorted((base/folder).glob('*.exec.txt')):
+                    try:
+                        fields=dict(line.split('=',1) for line in
+                                    execution.read_text(encoding='utf-8',errors='replace').splitlines()
+                                    if '=' in line)
+                    except OSError:
+                        continue
+                    code=fields.get('codigo')
+                    if fields.get('estado') != 'encerrado':
+                        tool_state='Sem registro de encerramento'
+                    elif code in ('124','137'):
+                        tool_state='Encerrada por limite de tempo ou sinal'
+                    elif code == '0':
+                        tool_state='Encerrada com código 0'
+                    elif code is None:
+                        tool_state='Encerrada sem código registrado'
+                    else:
+                        tool_state=f'Encerrada com código {code}'
+                    name=html.escape(fields.get('ferramenta') or execution.name.removesuffix('.exec.txt'))
+                    tool_runs.append(f'<li>{name} · {html.escape(tool_state)}</li>')
+                if tool_runs:
+                    inventory.append('<h4>Execuções registradas</h4><ul>'+''.join(tool_runs)+'</ul>')
             for filename,count,content in data:
                 preview = len(content) > 32000
                 if preview:
@@ -1954,7 +2020,8 @@ dl{margin:12px 0}dt{font-weight:700}dd{margin:2px 0 12px}
         if len(diagnostics)==2:
             diagnostics.append('<p class="note">Nenhum arquivo de diagnóstico disponível.</p>')
         doc += ''.join(inventory) + ''.join(diagnostics) + '</div></details></main></body></html>'
-        dest=base/'relatorio.html'; dest.write_text(doc,encoding='utf-8')
+        dest = base / 'relatorio.html'
+        prefs.salvar_texto(dest, doc)
         if open_browser:
             self._launch_report(dest)
         return dest

@@ -47,7 +47,13 @@ class CompleteReportTests(unittest.TestCase):
             recheck=base/'00_conexao'/'rechecagem_fase_5'
             recheck.mkdir(parents=True)
             (recheck/'estado.json').write_text('{"state":"connection_timeout","message":"RECHECK_FIXTURE"}',encoding='utf-8')
-            (base/'fases_status.tsv').write_text('Fase\tCodigo\tDuracao_segundos\tEstado\n5\t3\t2\tpulada_pelo_usuario\n',encoding='utf-8')
+            (base/'fases_status.tsv').write_text(
+                'Fase\tCodigo\tDuracao_segundos\tEstado\n'
+                '5\t3\t2\tpulada_pelo_usuario\n11\t5\t0\tevidencia_ausente\n29\t0\t0\tmanual\n',
+                encoding='utf-8')
+            (base/'29_js'/'retire.exec.txt').write_text(
+                'ferramenta=retire\nestado=executando\ncodigo=124\nestado=encerrado\n',
+                encoding='utf-8')
             endpoint=base/'29_js'/'endpoints.tsv'
             endpoint.write_text('Endpoint\tArquivo\nhttps://example.invalid/api?id=1&x=2\tapp.js\n',encoding='utf-8')
             urls=base/'04_crawl'/'urls.txt'
@@ -69,6 +75,9 @@ class CompleteReportTests(unittest.TestCase):
             self.assertIn('href="./29_js/endpoints.tsv"',report)
             self.assertIn('href="./29_js/"',report)
             self.assertIn('Pulada pelo usuário',report)
+            self.assertIn('Inconclusiva por falta de evidência',report)
+            self.assertIn('Orientação para etapa manual',report)
+            self.assertIn('retire · Encerrada por limite de tempo ou sinal',report)
             self.assertEqual(len(app.phase_data(6)[0][2].splitlines()),2)
 
     def test_links_escape_untrusted_html_and_never_link_scripts(self):

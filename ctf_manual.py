@@ -165,16 +165,58 @@ Entregue PMRJ{...} com o prefixo e as chaves.
 """
 
 
+ELO_FRAGIL_MISSIONS = {
+    '01 · O enigma de Fibonacci': (
+        '1. Separe o criptograma hexadecimal do enunciado e converta os pares hexadecimais em bytes.\n'
+        '2. Construa a sequência de Fibonacci até o maior termo que cabe em um byte. Confira se a convenção inicial usada corresponde à pista.\n'
+        '3. Aplique XOR entre os bytes do criptograma e a sequência repetida. Confira se o texto tem o formato da flag e registre a convenção usada.'),
+    '02 · Credenciais em trânsito': (
+        '1. Importe o PCAP em Capturas e abra no Wireshark.\n'
+        '2. Identifique as conversas POP3 registradas e siga o fluxo TCP para ler as mensagens em ordem.\n'
+        '3. Registre o número do fluxo e o trecho da captura em que aparece a evidência.'),
+    '03 · Além do que se vê': (
+        '1. Abra o HTML salvo em Links e sitemaps e identifique os formulários e scripts.\n'
+        '2. Revise o JavaScript salvo para identificar validações executadas no navegador.\n'
+        '3. Leia a resposta HTTP já coletada em Arquivos e compare seus campos com a validação observada. Registre onde aparece a evidência.'),
+    '04 · Segredos mal guardados': (
+        '1. Reúna as respostas HTTP já coletadas e compare o status e as mensagens de erro.\n'
+        '2. Registre se a resposta expõe detalhes do banco ou valores que parecem hashes.\n'
+        '3. Confira o prefixo e o tamanho do valor em Arquivos e registre o trecho relevante.'),
+    '05 · Identidade indevida': (
+        '1. Abra Web e sessão → Revisar IDOR/BOLA.\n'
+        '2. Carregue as duas respostas já coletadas para a mesma operação e o mesmo objeto.\n'
+        '3. Compare os campos entregues a cada conta e registre se alguma informação aparece na resposta que deveria negar acesso.'),
+    '06 · O repositório esquecido': (
+        '1. Em Links e sitemaps, abra o HTML salvo e o sitemap XML publicado, se disponível.\n'
+        '2. Procure referências aos documentos fiscais no resultado. Se já tiver a URL, consulte-a em Web e sessão com o domínio correto e, se necessário, o IP da VM.\n'
+        '3. Revise o documento já coletado em Arquivos e registre a URL e o trecho que contém a evidência.'),
+    '07 · Além das fronteiras da aplicação': (
+        '1. Abra Privilégios e registre o usuário, os grupos e as permissões observadas.\n'
+        '2. Revise o inventário Linux já coletado para identificar arquivos com capabilities.\n'
+        '3. Compare as permissões com a função de cada arquivo e anote o desvio de privilégio mínimo.'),
+    '08 · O segredo por trás do hash': (
+        '1. Separe o hash fornecido ou já coletado e confira o formato em Arquivos.\n'
+        '2. Identifique o identificador do algoritmo, o salt e os parâmetros quando presentes.\n'
+        '3. Registre o arquivo de origem e o resultado da análise na ficha da missão.'),
+    '09 · A previsibilidade do segredo': (
+        '1. Reúna os registros de POP3S ou de autenticação já coletados.\n'
+        '2. Em Logs, filtre pelo usuário da evidência e compare horários, falhas e sucessos.\n'
+        '3. Confira nas mensagens já exportadas qual arquivo ou cabeçalho contém a evidência.'),
+    '10 · A chave do elo final': (
+        '1. Reúna o artefato cifrado e as pistas já registradas. Anote de qual missão veio cada item.\n'
+        '2. Identifique o formato do artefato e os parâmetros criptográficos fornecidos no exercício.\n'
+        '3. Revise localmente o material obtido e o tipo de chave descrito no roteiro. Registre a origem da evidência final.'),
+}
+
+
 def guide_sections():
     manual = re.split(r'^\d+\. ([^\n]+)\n', MANUAL, flags=re.MULTILINE)
     topics = dict(zip(manual[1::2], manual[2::2]))
     sections = {
         'Roteiro da prova offline': EXAM_GUIDE,
         'Primeiros passos': topics['FLUXO GERAL'].strip() + '\n\n' + topics['SELECIONE A FERRAMENTA PELA EVIDÊNCIA'].strip(),
-        **{name: '\n\n'.join(TOOL_GUIDES[name]) for name in (
-            'Arquivos', 'Codificação', 'Logs', 'Capturas', 'Rede', 'Portas',
-            'Web e sessão', 'Escalada de privilégios', 'Gerador de listas', 'Ferramentas locais',
-        )},
+        **{name: '\n\n'.join(guide) for name, guide in TOOL_GUIDES.items()},
+        **ELO_FRAGIL_MISSIONS,
         'John the Ripper': JOHN_GUIDE,
         'Guia offline da aula': OFFLINE_CTF_GUIDE,
         'Exemplos de laboratório': topics['OS TRÊS PACOTES DESTE LABORATÓRIO'].strip(),

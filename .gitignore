@@ -10,6 +10,8 @@ relatorios/
 logs/
 *.log
 telegram.json
+deepseek.json
+ctf-api-key
 *.sqlite
 *.db
 .DS_Store

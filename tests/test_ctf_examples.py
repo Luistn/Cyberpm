@@ -109,16 +109,27 @@ class ClassroomWindowTests(unittest.TestCase):
         self.windows.append(window)
         return window
 
-    def test_all_tabs_have_load_and_clear_examples(self):
+    def test_evidence_tabs_can_load_and_clear_examples(self):
         window = self.create(CtfWindow)
-        self.assertEqual(sum(button.cget('text') == 'Carregar exemplo' for button in window.buttons), 8)
-        for kind in ['capture','decode','file','logs','ports','web','wordlist','guide']:
+        self.assertEqual(sum(button.cget('text') == 'Carregar exemplo' for button in window.buttons), 7)
+        for kind in ['capture','decode','file','logs','ports','web','wordlist']:
             window.load_example(kind)
             self.assertIn('Exemplo carregado',window.status.get())
             window.clear_example(kind)
             self.assertEqual(window.output.get('1.0','end-1c'),'')
         self.assertEqual(window.capture.get(),'')
         self.assertEqual(window.file.get(),'')
+
+    def test_capture_example_resets_previous_operation(self):
+        window = self.create(CtfWindow)
+        window.capture_mode.set('Conversa TCP')
+        window.stream.set('4')
+        window.load_example('capture')
+        self.assertEqual(window.capture_mode.get(), 'Consultas DNS')
+        window.load_extra_example('capture')
+        self.assertEqual(window.capture_mode.get(), 'Resumo filtrado')
+        self.assertEqual(window.display_filter.get(), 'dns')
+        self.assertEqual(window.stream.get(), '0')
 
     def test_each_conversion_example_matches_selected_operation(self):
         window = self.create(CtfWindow)
