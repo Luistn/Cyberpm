@@ -349,6 +349,7 @@ class Cyberpm:
             builder(self.scrollcol(window))
             self.tool_windows[title]=window
         links=[('CTF',self.open_ctf),
+               ('Estudos do CTF',self.open_ctf_study),
                ('Bug Bounty',self.open_bug_bounty),
                ('Guia de ferramentas',self.open_bounty_guide),
                (None,None),
@@ -620,6 +621,17 @@ class Cyberpm:
     def open_ctf_assistant(self):
         window = self.open_ctf()
         window.after_idle(window.show_assistant_menu)
+
+    def open_ctf_study(self):
+        from ctf_offline import OfflineCtfWindow
+
+        window = getattr(self, 'ctf_study_window', None)
+        if window is None or not window.winfo_exists():
+            window = self.ctf_study_window = OfflineCtfWindow(self.root)
+        window.tabs.select(window.study_tab)
+        window.deiconify()
+        window.lift()
+        return window
 
     def open_ctf_manual(self, _event=None):
         window = getattr(self, 'ctf_manual_window', None)

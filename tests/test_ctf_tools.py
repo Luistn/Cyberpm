@@ -231,8 +231,8 @@ class CtfWindowTests(unittest.TestCase):
             self.root.destroy()
 
     def test_public_entry_point_analyzes_text_and_reuses_window(self):
-        window = self.app.open_ctf()
-        self.assertIs(self.app.open_ctf(), window)
+        window = self.app.open_ctf_study()
+        self.assertIs(self.app.open_ctf_study(), window)
         window.input.insert('1.0', base64.b64encode(b'CTF{teste}').decode())
         window.analyze_text()
         deadline = time.monotonic() + 3
@@ -243,7 +243,8 @@ class CtfWindowTests(unittest.TestCase):
         window.destroy()
 
     def test_study_tab_reveals_answer_and_loads_bundled_capture(self):
-        window = self.app.open_ctf()
+        window = self.app.open_ctf_study()
+        self.assertEqual(window.tabs.select(), str(window.study_tab))
         self.assertNotIn('CTF{ctf_estudo}', window.exercise_text.get('1.0', 'end'))
         window.show_exercise(answer=True)
         self.assertIn('CTF{ctf_estudo}', window.exercise_text.get('1.0', 'end'))

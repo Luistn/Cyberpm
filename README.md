@@ -104,7 +104,7 @@ Na interface, informe **um alvo autorizado**, escolha o modo e as fases desejada
 
 ## Painel CTF
 
-Na barra lateral, clique em **CTF** para abrir uma bancada independente da varredura web.
+Na barra lateral, clique em **CTF** para abrir uma bancada independente da varredura web. Use **Estudos do CTF** para acessar os exercícios e a análise de evidências locais.
 
 - **Capturas** abre PCAP/PCAPNG com TShark, extrai consultas DNS, aplica filtro de exibição e reconstrói uma conversa TCP pelo índice. Há um botão para abrir o arquivo no Wireshark.
 - **Codificação** converte Base64 e hexadecimal em texto e aplica XOR com chave hexadecimal de um byte. Essas operações funcionam sem programas externos.

@@ -27,6 +27,7 @@ class OfflineCtfWindow(tk.Toplevel):
         self.analysis_tab = content
         study = ttk.Frame(self.tabs, padding=12)
         self.tabs.add(study, text='Estudos')
+        self.study_tab = study
         self.build_study_tab(study)
         actions = ttk.Frame(content)
         actions.pack(fill='x', pady=(0, 8))
