@@ -73,7 +73,7 @@ cd Cyberpm
 ### 4. Instale o comando `cyberpm`
 
 ```bash
-bash instalar.sh --configurar-path
+bash instalar.sh
 ```
 
 O instalador cria um atalho para o executável em `~/.local/bin/cyberpm`. **Mantenha a pasta clonada**, pois o atalho aponta para os arquivos nela.
@@ -81,7 +81,9 @@ O instalador cria um atalho para o executável em `~/.local/bin/cyberpm`. **Mant
 ### 5. Abra um novo terminal e teste
 
 ```bash
-cyberpm
+cyberpm --h
+cyberpm --versao
+cyberpm open
 ```
 
 Se aparecer `cyberpm: command not found`, adicione `~/.local/bin` ao `PATH`. No Kali, que geralmente usa Zsh:
@@ -102,18 +104,69 @@ Na interface, informe **um alvo autorizado**, escolha o modo e as fases desejada
 
 ## Painel CTF
 
-Clique em **CTF** na barra lateral para analisar evidências sem internet. Use
-**Arquivo ou ZIP…** ou **Pasta…** para abrir uma evidência local. Você também
-pode colar um enunciado e usar **Analisar texto** para procurar flags e pistas
-em Base64 e hexadecimal.
+Na barra lateral, clique em **CTF** para abrir uma bancada independente da varredura web.
 
-A leitura identifica o tipo de arquivo e mostra as etapas da análise e a
-origem das flags encontradas. Capturas PCAP e PCAPNG usam TShark quando ele
-está instalado. **Salvar relatório…** exporta o resultado visível em TXT.
+- **Capturas** abre PCAP/PCAPNG com TShark, extrai consultas DNS, aplica filtro de exibição e reconstrói uma conversa TCP pelo índice. Há um botão para abrir o arquivo no Wireshark.
+- **Codificação** converte Base64 e hexadecimal em texto e aplica XOR com chave hexadecimal de um byte. Essas operações funcionam sem programas externos.
+- **Arquivos** identifica assinaturas comuns, calcula SHA-256 e mostra texto imprimível. ExifTool oferece a leitura de metadados.
+- **Logs** filtra texto literal e agrupa eventos `FAIL/OK` com campos `ip=` e `user=`. A sequência segue a ordem do arquivo. Compare horários e regras da missão manualmente.
+- **Portas** executa Nmap com portas ou intervalos escolhidos, incluindo `8780-8789`.
+- **Web e sessão** consulta respostas com curl e cookie opcional ou executa SQLmap/Dalfox diretamente em uma URL com parâmetros, sem depender da descoberta feita pelas fases.
+- **Gerador de listas** cria candidatas a partir de palavras e sufixos, mostra prévia e exporta em TXT.
+- **Ferramentas locais** explica as ferramentas e permite instalar os pacotes escolhidos no Kali usando a autenticação do sistema. O SecLists é instalado em `/usr/share/seclists`.
 
-A aba **Estudos** inclui exercícios de Base64, interpretação de capturas,
-portas e respostas HTTP. Selecione um exercício e use **Ver resposta** para
-conferir sua leitura. Os exercícios de captura incluem um PCAP de exemplo.
+### Importar CTF externo
+
+No painel CTF, **Arquivo ou ZIP…**, **Pasta…** e o arrastar e soltar
+iniciam a leitura automática das evidências locais. A importação mostra a
+ferramenta indicada e os comandos em ordem. A leitura roda sem IA, mostra as
+candidatas a flag e registra a origem em **Passos da análise**. Use **Rede**
+para aplicar filtros de ARP, DHCP, DNS, HTTP, TCP e correio a capturas locais.
+Para desafios fornecidos apenas por URL ou VM, importe uma evidência salva,
+como captura PCAP, log ou resposta HTTP.
+
+
+Use **Opções de importação…** para selecionar uma evidência individual, um ZIP ou uma pasta. Arquivos podem ser encaminhados a Capturas, Arquivos, Logs, John (hashes ou wordlist) e Hydra (wordlist). Uma URL pode ser preparada em Web e sessão para você escolher a operação.
+
+ZIPs e pastas são copiados para ~/.config/cyberpm/ctf-imports. O importador mostra README.md, README.txt ou enunciado.md/txt e lista os arquivos disponíveis. **Preparação da VM** oferece os comandos do laboratório para leitura e cópia. Inicie o laboratório no terminal seguindo essas instruções; para máquinas virtuais, siga a preparação no VirtualBox indicada pelo autor.
+
+O limite inicial de extração é 512 MiB e pode ser ajustado na janela. A importação admite até 10.000 entradas. Caminhos que escapam da pasta de destino, links e entradas duplicadas são rejeitados. **Criar pacote modelo** salva um ZIP pequeno para testar a importação.
+
+Opcionalmente, o pacote pode incluir um arquivo ctf.json na raiz com este formato:
+
+~~~json
+{
+  "title": "Meu laboratório",
+  "description": "Enunciado do desafio",
+  "instructions": "Leia README.md e selecione os arquivos nas ferramentas.",
+  "url": "http://127.0.0.1:8765/",
+  "setup": ["python3 -m http.server 8765 --bind 127.0.0.1"]
+}
+~~~
+
+Se houver uma única pasta na raiz do ZIP, o manifesto e o README também podem ficar dentro dela. Arquivos de Docker Compose são reconhecidos para sugerir o comando de preparação.
+
+Em **Arquivos**, Ler resposta HTTP salva separa a linha de status, os cabeçalhos e o corpo de um arquivo de texto. Em **Codificação**, Descobrir chave XOR recupera a chave de um byte a partir de um prefixo conhecido. Em **Web e sessão**, Parâmetro e Valor permitem montar a URL de um teste manual de SQL/XSS antes de executar a requisição ou abrir no navegador.
+
+As abas têm botões superiores coloridos. Passe o mouse para consultar o programa usado. A descrição da aba aparece abaixo dos botões. **Guia da aba** abre as instruções da ferramenta no guia completo.
+
+Em **Estudo → Escalada de privilégios**, selecione a imagem da VM da aula e use **Salvar ficha** para exportar o caminho da imagem e as anotações das tarefas em TXT. Abra a VM no hipervisor do computador hospedeiro.
+
+**Ver comando / código** oferece uma versão copiável com os campos atuais para o terminal do Kali. Capturas, portas e web mostram comandos das ferramentas. Codificação, logs e geração de listas mostram scripts Python independentes, usando a biblioteca padrão. Campos de arquivo vazios usam modelos em MAIÚSCULAS que devem ser substituídos. As janelas John e Hydra também oferecem esses controles. Cookies preenchidos aparecem no comando web quando você abre essa opção.
+
+Nas abas de prática, selecione um exemplo pelo nome da tarefa. A escolha preenche
+os campos e mostra o próximo passo. Em **Rede**, a escolha também lê a captura
+e mostra a resposta esperada. Os exemplos de **Portas** e **Web e sessão** usam
+inventários fictícios ou respostas HTTP salvas. Em **Arquivos**, abra
+**Ferramentas especiais de arquivo** para ver as opções de análise específicas.
+
+**Gerador de listas:** digite palavras-base e sufixos, uma entrada por linha, escolha variantes de maiúsculas e use Gerar prévia. Gerar e salvar .txt exporta todas as candidatas únicas (até 50 mil). Isso cria uma wordlist própria para selecionar no Hydra ou John. O pacote SecLists continua disponível separadamente na aba Ferramentas locais.
+
+**John e Hydra** abrem em suas próprias janelas pelo menu principal ou pelos atalhos em Ferramentas locais. Cada janela tem Carregar exemplo e Limpar exemplo. No John, o exemplo preenche **Colar hash** com um hash SHA-512 crypt e seleciona uma lista de quatro palavras. Clique em **Iniciar** para ver o formato detectado e a senha do exemplo, `caderno42`. No Hydra, o exemplo inicia o formulário local e prepara usuário, porta, campos e quatro senhas; ao iniciar, espere rede2026. Limpar exemplo no Hydra também encerra seu serviço de treino. Os exemplos web são intencionalmente vulneráveis para uso local em aula.
+
+As ferramentas externas precisam estar instaladas no ambiente que executa o Cyberpm. O botão **Parar processo** interrompe a execução externa. **Salvar saída** exporta o texto visível. Resultados e respostas podem conter dados da sessão ou do laboratório.
+
+Nos exercícios locais, inicie primeiro o servidor do ZIP no mesmo Kali. O endereço `127.0.0.1` se refere ao ambiente que está executando a ferramenta. Cookies, respostas de scanners e estados de portas precisam ser interpretados conforme a história do desafio. As missões OWASP incluem análise manual das regras de acesso e de negócio.
 
 ## Comandos disponíveis
 
@@ -155,7 +208,7 @@ Os botões de ajuda `?` usam tamanho compacto; as demais ferramentas ficam organ
 seção **AÇÕES**.
 
 ```bash
-cyberpm                                  # abre a interface
+cyberpm                                  # atualiza automaticamente e abre a interface
 cyberpm open                             # abre a interface gráfica
 cyberpm --h                              # exibe a ajuda
 cyberpm --versao                         # exibe a versão instalada
@@ -188,7 +241,7 @@ A integração é opcional. O tutorial completo está em **[docs/TELEGRAM.md](do
 
 As versões oficiais são publicadas em: **https://github.com/Luistn/Cyberpm/releases**.
 
-Para consultar e instalar a última release oficial, execute `cyberpm --atualizar`. A instalação automática da release requer um clone Git na branch main, com origin oficial e sem alterações locais no código.
+Ao abrir pelo comando `cyberpm`, o programa consulta a última release oficial. **Quando houver uma nova versão, informa, instala automaticamente e reinicia o programa. Isso requer uma instalação clonada pelo Git, na branch main, com origin oficial e sem alterações locais no código. Configurações em ~/.config/cyberpm e resultados em cyberpm-out são preservados.** Em instalações anteriores à v1.2.0, a primeira atualização ainda usa a confirmação existente: responda `s` e abra novamente.
 
 Para que a verificação funcione, o arquivo `update_config.json` do projeto deve conter:
 
@@ -453,7 +506,7 @@ Em falhas/timeouts, procure `REPRODUZIR` no log para copiar o comando. Execute n
 
 ## Abertura e relatórios na v1.4.5
 
-O comando `cyberpm` abre a interface sem consultar a rede. Use `--atualizar` para buscar uma nova versão oficial e `--banner` para mostrar a arte no terminal.
+O comando `cyberpm` verifica a release oficial e instala automaticamente uma versão nova antes de abrir a interface. O terminal não imprime ASCII automaticamente. `--sem-verificar-atualizacao` permite pular a consulta nesta execução, e `--banner` continua sendo uma opção explícita para mostrar a arte. Ajuda e versão não consultam a rede.
 
 A consulta usa a API oficial com timeout de 8 segundos; se falhar, tenta a página oficial da release. Falhas são mostradas no terminal. Instalação sem Git, alterações locais e histórico divergente continuam impedindo a atualização para preservar os arquivos do usuário; nenhuma alteração local é descartada automaticamente.
 

@@ -32,6 +32,7 @@ ROOT = Path(__file__).resolve().parent
 from update_checker import display_version
 from deepseek_assistant import DeepSeekAssistant
 from ctf_manual import open_ctf_manual
+from ctf_help import HoverTip
 APP_VERSION = display_version(ROOT)
 CFG = Path.home() / '.config' / 'cyberpm'
 LEGACY_CFG = Path.home() / '.config' / 'pentest-gui'
@@ -300,6 +301,9 @@ class Cyberpm:
         self.content_frame=tk.Frame(self.main_frame,bg=BG)
         self.content_frame.pack(side='left',fill='both',expand=True)
         head=tk.Frame(self.content_frame,bg=BG); head.pack(fill='x',padx=18,pady=(14,8))
+        assistant = ttk.Button(head, text='✦', width=3, style='Toolbar.TButton', command=self.open_ctf_assistant)
+        assistant.pack(side='right', padx=(8, 0))
+        HoverTip(assistant, 'Assistente do CTF')
         dot=tk.Canvas(head,width=14,height=14,bg=BG,highlightthickness=0); dot.pack(side='left',pady=2)
         dot.create_oval(2,2,12,12,fill=ACCENT,outline='')
         tk.Label(head,text='Cyberpm',bg=BG,fg=FG,font=(self.F,17,'bold')).pack(side='left',padx=(8,0))
@@ -609,6 +613,19 @@ class Cyberpm:
         window.deiconify()
         window.lift()
         return window
+
+    def open_ctf_assistant(self):
+        from ctf_window import CtfWindow
+
+        window = getattr(self, 'ctf_full_window', None)
+        if window is None or not window.winfo_exists():
+            window = self.ctf_full_window = CtfWindow(
+                self.root,
+                tools={'John': self.open_john, 'Hydra': self.open_hydra}
+            )
+        window.deiconify()
+        window.lift()
+        window.after_idle(window.show_assistant_menu)
 
     def open_ctf_manual(self, _event=None):
         window = getattr(self, 'ctf_manual_window', None)
