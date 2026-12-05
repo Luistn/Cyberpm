@@ -1,5 +1,6 @@
 # Em desenvolvimento
 
+- A aba Estudos do CTF inclui exercícios com respostas e uma captura de exemplo.
 - O comando `cyberpm` abre a interface sem consultar o GitHub. A atualização é iniciada com `--atualizar`.
 - O botão CTF abre a análise offline de arquivos, ZIPs, pastas e texto.
 

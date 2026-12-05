@@ -242,6 +242,22 @@ class CtfWindowTests(unittest.TestCase):
         self.assertIn('CTF{teste}', window.output.get('1.0', 'end'))
         window.destroy()
 
+    def test_study_tab_reveals_answer_and_loads_bundled_capture(self):
+        window = self.app.open_ctf()
+        self.assertNotIn('CTF{ctf_estudo}', window.exercise_text.get('1.0', 'end'))
+        window.show_exercise(answer=True)
+        self.assertIn('CTF{ctf_estudo}', window.exercise_text.get('1.0', 'end'))
+
+        window.exercise.set('Mapa da captura')
+        window.show_exercise()
+        with patch.object(window, 'analyze_path') as analyze:
+            window.analyze_sample()
+        sample = analyze.call_args.args[0]
+        self.assertEqual(sample.name, 'trafego.pcap')
+        self.assertTrue(sample.is_file())
+        self.assertEqual(window.tabs.select(), str(window.analysis_tab))
+        window.destroy()
+
     def test_conversion_finishes(self):
         self.window.input_text.insert('1.0', base64.b64encode(b'CTF{teste}').decode())
         self.window.decode()

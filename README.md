@@ -111,6 +111,10 @@ A leitura identifica o tipo de arquivo e mostra as etapas da análise e a
 origem das flags encontradas. Capturas PCAP e PCAPNG usam TShark quando ele
 está instalado. **Salvar relatório…** exporta o resultado visível em TXT.
 
+A aba **Estudos** inclui exercícios de Base64, interpretação de capturas,
+portas e respostas HTTP. Selecione um exercício e use **Ver resposta** para
+conferir sua leitura. Os exercícios de captura incluem um PCAP de exemplo.
+
 ## Comandos disponíveis
 
 ### John the Ripper na interface

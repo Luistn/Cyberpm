@@ -7,20 +7,27 @@ from tkinter import filedialog, messagebox, ttk
 from tkinter.scrolledtext import ScrolledText
 
 from ctf_autosolve import format_report, run_pipeline
+from ctf_examples import NETWORK_EXERCISES, READING_EXERCISES
 from ctf_tools import analyze_ctf_text
 
 
 class OfflineCtfWindow(tk.Toplevel):
     def __init__(self, parent):
         super().__init__(parent)
-        self.title('CTF · análise offline')
+        self.title('CTF · análise e estudos')
         self.geometry('850x620')
         self.stop = Event()
         self.poll_id = None
         self.bind('<Destroy>', self.on_destroy)
 
-        content = ttk.Frame(self, padding=12)
-        content.pack(fill='both', expand=True)
+        self.tabs = ttk.Notebook(self)
+        self.tabs.pack(fill='both', expand=True)
+        content = ttk.Frame(self.tabs, padding=12)
+        self.tabs.add(content, text='Análise')
+        self.analysis_tab = content
+        study = ttk.Frame(self.tabs, padding=12)
+        self.tabs.add(study, text='Estudos')
+        self.build_study_tab(study)
         actions = ttk.Frame(content)
         actions.pack(fill='x', pady=(0, 8))
         self.buttons = []
@@ -41,6 +48,52 @@ class OfflineCtfWindow(tk.Toplevel):
         ttk.Label(content, textvariable=self.status).pack(anchor='w')
         self.output = ScrolledText(content, state='disabled', wrap='word')
         self.output.pack(fill='both', expand=True)
+
+    def build_study_tab(self, parent):
+        self.exercises = {
+            'Base64': (
+                'Decodifique Q1RGe2N0Zl9lc3R1ZG99 e encontre a flag.',
+                'A decodificação em Base64 produz CTF{ctf_estudo}.',
+                None,
+            ),
+            **{
+                title: (question, answer, 'trafego.pcap')
+                for title, (_, question, answer) in NETWORK_EXERCISES.items()
+            },
+            **{
+                title: (reading.rsplit('\n\n', 1)[0], reading.rsplit('\n\n', 1)[-1], None)
+                for group in READING_EXERCISES.values()
+                for title, reading in group.items()
+            },
+        }
+        self.exercise = ttk.Combobox(parent, values=tuple(self.exercises), state='readonly')
+        self.exercise.pack(fill='x', pady=(0, 8))
+        self.exercise.bind('<<ComboboxSelected>>', self.show_exercise)
+        self.exercise_text = ScrolledText(parent, height=16, wrap='word', state='disabled')
+        self.exercise_text.pack(fill='both', expand=True)
+        actions = ttk.Frame(parent)
+        actions.pack(fill='x', pady=(8, 0))
+        self.sample_button = ttk.Button(actions, text='Analisar captura de exemplo', command=self.analyze_sample)
+        self.sample_button.pack(side='left', padx=(0, 6))
+        ttk.Button(actions, text='Ver resposta', command=lambda: self.show_exercise(answer=True)).pack(side='left')
+        self.exercise.current(0)
+        self.show_exercise()
+
+    def show_exercise(self, _event=None, *, answer=False):
+        question, solution, sample = self.exercises[self.exercise.get()]
+        self.exercise_text.configure(state='normal')
+        self.exercise_text.delete('1.0', 'end')
+        self.exercise_text.insert('1.0', question)
+        if answer:
+            self.exercise_text.insert('end', '\n\n' + solution)
+        self.exercise_text.configure(state='disabled')
+        self.sample_button.configure(state='normal' if sample else 'disabled')
+
+    def analyze_sample(self):
+        _, _, sample = self.exercises[self.exercise.get()]
+        if sample:
+            self.tabs.select(self.analysis_tab)
+            self.analyze_path(Path(__file__).resolve().parent / 'assets' / 'ctf' / sample)
 
     def choose_file(self):
         path = filedialog.askopenfilename(parent=self)
