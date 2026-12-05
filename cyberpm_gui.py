@@ -32,9 +32,7 @@ ROOT = Path(__file__).resolve().parent
 from update_checker import display_version
 from deepseek_assistant import DeepSeekAssistant
 from ctf_manual import open_ctf_manual
-from ctf_help import HoverTip
 APP_VERSION = display_version(ROOT)
-CTF_ENABLED = False
 CFG = Path.home() / '.config' / 'cyberpm'
 LEGACY_CFG = Path.home() / '.config' / 'pentest-gui'
 PREFS = CFG / 'preferencias.json'
@@ -302,10 +300,6 @@ class Cyberpm:
         self.content_frame=tk.Frame(self.main_frame,bg=BG)
         self.content_frame.pack(side='left',fill='both',expand=True)
         head=tk.Frame(self.content_frame,bg=BG); head.pack(fill='x',padx=18,pady=(14,8))
-        if CTF_ENABLED:
-            assistant = ttk.Button(head, text='✦', width=3, style='Toolbar.TButton', command=self.open_ctf_assistant)
-            assistant.pack(side='right', padx=(8, 0))
-            HoverTip(assistant, 'Assistente do CTF')
         dot=tk.Canvas(head,width=14,height=14,bg=BG,highlightthickness=0); dot.pack(side='left',pady=2)
         dot.create_oval(2,2,12,12,fill=ACCENT,outline='')
         tk.Label(head,text='Cyberpm',bg=BG,fg=FG,font=(self.F,17,'bold')).pack(side='left',padx=(8,0))
@@ -607,24 +601,14 @@ class Cyberpm:
         ttk.Checkbutton(c,text='Usar proxychains na auditoria web',variable=self.use_proxychains,command=self.save_prefs).grid(row=2,column=0,columnspan=2,sticky='w',pady=(8,0))
 
     def open_ctf(self):
-        if not CTF_ENABLED:
-            messagebox.showinfo('CTF', 'Sem internet.', parent=self.root)
-            return
-        from ctf_window import CtfWindow
-        window = getattr(self, 'ctf_window', None)
-        if window is not None and window.winfo_exists():
-            window.lift()
-            return
-        assistant = getattr(self, 'deepseek_window', None)
-        if assistant is not None and assistant.winfo_exists():
-            assistant.destroy()
-        self.ctf_window = CtfWindow(self.root, tools={'John': self.open_john, 'Hydra': self.open_hydra})
+        from ctf_offline import OfflineCtfWindow
 
-    def open_ctf_assistant(self):
-        self.open_ctf()
         window = getattr(self, 'ctf_window', None)
-        if window is not None:
-            window.after_idle(window.show_assistant_menu)
+        if window is None or not window.winfo_exists():
+            window = self.ctf_window = OfflineCtfWindow(self.root)
+        window.deiconify()
+        window.lift()
+        return window
 
     def open_ctf_manual(self, _event=None):
         window = getattr(self, 'ctf_manual_window', None)
@@ -646,9 +630,9 @@ class Cyberpm:
         return '\n\n'.join(parts)
 
     def open_deepseek(self, _event=None, *, credentials=False):
-        for window in (getattr(self, 'ctf_window', None), getattr(self.root, 'ctf_handbook', None)):
-            if window is not None and window.winfo_exists():
-                return 'break' if _event is not None else None
+        handbook = getattr(self.root, 'ctf_handbook', None)
+        if handbook is not None and handbook.winfo_exists():
+            return 'break' if _event is not None else None
         window = getattr(self, 'deepseek_window', None)
         if window is None or not window.winfo_exists():
             window = self.deepseek_window = DeepSeekAssistant(self.root, self.deepseek_context)

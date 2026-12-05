@@ -230,11 +230,17 @@ class CtfWindowTests(unittest.TestCase):
         if hasattr(self, 'root'):
             self.root.destroy()
 
-    def test_public_entry_point_shows_notice(self):
-        with patch('cyberpm_gui.messagebox.showinfo') as notice:
-            self.app.open_ctf()
-        notice.assert_called_once()
-        self.assertFalse(hasattr(self.app, 'ctf_window'))
+    def test_public_entry_point_analyzes_text_and_reuses_window(self):
+        window = self.app.open_ctf()
+        self.assertIs(self.app.open_ctf(), window)
+        window.input.insert('1.0', base64.b64encode(b'CTF{teste}').decode())
+        window.analyze_text()
+        deadline = time.monotonic() + 3
+        while window.poll_id is not None and time.monotonic() < deadline:
+            self.root.update()
+            time.sleep(0.02)
+        self.assertIn('CTF{teste}', window.output.get('1.0', 'end'))
+        window.destroy()
 
     def test_conversion_finishes(self):
         self.window.input_text.insert('1.0', base64.b64encode(b'CTF{teste}').decode())

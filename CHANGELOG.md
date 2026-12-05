@@ -1,3 +1,7 @@
+# Em desenvolvimento
+
+- O botão CTF abre a análise offline de arquivos, ZIPs, pastas e texto.
+
 # v1.7.46
 
 - Instalação do comando `cyberpm` com configuração opcional do PATH.
