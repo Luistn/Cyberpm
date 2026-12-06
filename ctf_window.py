@@ -4,7 +4,10 @@ import os
 from pathlib import Path
 import queue
 import re
+import shlex
 import shutil
+import subprocess
+import sys
 import threading
 import tkinter as tk
 from tkinter import filedialog, messagebox, simpledialog, ttk
@@ -25,13 +28,14 @@ from ctf_tools import (EXAM_FLAG_PREFIXES, FLAG_PATTERN, encoding_operation, ana
                        replace_query, dynamic_xor_report, flag_folder_report, hash_format_report, html_route_report,
                        sitemap_route_report, pdf_guide_report, deepseek_flag_report,
                        extract_hashes, read_hash_text, http_check_command, mail_transport_command, sha_text_report,
-                       virtualbox_inventory_report, published_links_report, load_ctf_api_key, save_ctf_api_key)
+                       virtualbox_inventory_report, published_links_report, resolve_ctf_api_key, save_ctf_api_key)
 from ctf_help import (ACTION_TOOLS, TOOL_GUIDES,
-                      HoverTip, conversion_script, logs_script,
+                      HoverTip, conversion_script, logs_script, with_tip,
                       shell_command, show_document, wordlist_script)
 from ctf_examples import CAPTURE_EXERCISES, NETWORK_EXERCISES, READING_EXERCISES, CtfExamples
 from ctf_importer import ctf_lab_challenge_url, import_ctf_lab_results, is_ctf_lab_url
 from ctf_gdb_terminal import GdbTerminal
+from ctf_vm import vm_flag_report
 from ctf_theme import configure_ctf_styles
 from sherlock_window import run_process
 from study_lists import open_study_lists
@@ -51,6 +55,8 @@ class CtfWindow(tk.Toplevel):
         self.minsize(min(760, width), min(500, height))
         self.events = queue.Queue()
         self.stop_event = threading.Event()
+        self.vm_resume_gate = None
+        self.vm_status = ''
         self.busy = False
         self.import_guides = {}
         self.fit_tab_job = None
@@ -63,10 +69,11 @@ class CtfWindow(tk.Toplevel):
         self.assistant_button = ttk.Button(toolbar, text='✦', width=3, command=self.show_assistant_menu,
                                            style='CtfInfo.TButton')
         self.assistant_button.pack(side='right', anchor='n', padx=(6, 0), pady=2)
-        HoverTip(self.assistant_button, 'Assistente do CTF')
+        HoverTip(self.assistant_button, 'Abre as opções de enunciado, evidências, DeepSeek e ajuda.')
         self.assistant_menu = tk.Menu(self, tearoff=False)
         self.assistant_menu.add_command(label='Colar enunciado…', command=self.show_ctf_clues)
         self.assistant_menu.add_command(label='Abrir arquivo da evidência…', command=self.choose_ctf_to_solve)
+        self.assistant_menu.add_command(label='Abrir terminal DeepSeek…', command=self.open_deepseek_terminal)
         self.assistant_menu.add_command(label='Configurar chave da API…', command=self.configure_deepseek)
         self.assistant_menu.add_command(label='Conferir flags no texto com a API', command=self.analyze_pasted_text_deepseek)
         self.assistant_menu.add_separator()
@@ -74,15 +81,16 @@ class CtfWindow(tk.Toplevel):
         sources = ttk.Frame(toolbar)
         sources.pack(side='left', fill='x', expand=True)
         sources.columnconfigure((0, 1, 2), weight=1, uniform='sources')
-        for index, (label, command) in enumerate((
-            ('Colar enunciado…', self.show_ctf_clues),
-            ('Ler roteiro PDF…', self.choose_pdf_guide),
-            ('Arquivo ou ZIP…', self.choose_ctf_to_solve),
-            ('Pasta…', lambda: self.choose_ctf_to_solve(folder=True)),
-            ('Opções de importação…', self.open_importer),
+        for index, (label, command, source_tip) in enumerate((
+            ('Colar enunciado…', self.show_ctf_clues, 'Abre o campo para colar o enunciado ou as pistas do desafio.'),
+            ('Ler roteiro PDF…', self.choose_pdf_guide, 'Lê o roteiro em PDF e sugere ferramentas por desafio.'),
+            ('Arquivo ou ZIP…', self.choose_ctf_to_solve, 'Seleciona um arquivo de evidência ou um pacote ZIP para análise.'),
+            ('Pasta…', lambda: self.choose_ctf_to_solve(folder=True), 'Seleciona uma pasta com as evidências do desafio.'),
+            ('Opções de importação…', self.open_importer, 'Abre a janela para importar evidências e ver os arquivos do pacote.'),
+            ('Inspecionar VM…', self.choose_vm, 'Procura flags gravadas em uma pasta ou disco de VM, em modo somente leitura.'),
         )):
             row, column = divmod(index, 3)
-            ttk.Button(sources, text=label, command=command, style='CtfNav.TButton').grid(
+            with_tip(ttk.Button(sources, text=label, command=command, style='CtfNav.TButton'), source_tip).grid(
                 row=row, column=column, sticky='ew', padx=2, pady=2)
 
         panes = ttk.Panedwindow(self, orient='horizontal')
@@ -130,8 +138,8 @@ class CtfWindow(tk.Toplevel):
         self.tool_summary = tk.StringVar()
         help_bar = ttk.Frame(tools)
         help_bar.pack(fill='x', pady=(0, 6))
-        ttk.Button(help_bar, text='Guia da aba', style='CtfInfo.TButton',
-                   command=self.show_help).pack(side='left', padx=(0, 6))
+        with_tip(ttk.Button(help_bar, text='Guia da aba', style='CtfInfo.TButton',
+                   command=self.show_help), 'Mostra o passo a passo da aba selecionada.').pack(side='left', padx=(0, 6))
         self.command_buttons = {}
         ttk.Label(tools, textvariable=self.tool_summary, wraplength=420, justify='left').pack(anchor='w', pady=(0, 6))
         ttk.Style(self).layout('Ctf.TNotebook.Tab', [])
@@ -161,12 +169,12 @@ class CtfWindow(tk.Toplevel):
         for index, (title, label, builder) in enumerate(pages):
             tab = ttk.Frame(notebook, padding=8)
             notebook.add(tab, text=title)
-            command_button = ttk.Button(tab, text='Ver comando', style='CtfInfo.TButton', command=self.show_code)
+            command_button = with_tip(ttk.Button(tab, text='Ver comando', style='CtfInfo.TButton', command=self.show_code), 'Mostra os comandos ou o código da ferramenta desta aba.')
             command_button.pack(anchor='w', pady=(0, 6))
             self.command_buttons[title] = command_button
             builder(tab)
-            button = ttk.Button(navigation, text=label, style='CtfNav.TButton',
-                                command=lambda name=title: self.select_tab(name))
+            button = with_tip(ttk.Button(navigation, text=label, style='CtfNav.TButton',
+                                command=lambda name=title: self.select_tab(name)), TOOL_GUIDES[title][0])
             row, column = divmod(index, 6)
             button.grid(row=row, column=column, sticky='ew', padx=2, pady=2)
             self.nav_buttons[title] = button
@@ -177,18 +185,25 @@ class CtfWindow(tk.Toplevel):
         terminal_bar = ttk.Frame(terminal)
         terminal_bar.pack(fill='x', pady=(0, 8))
         ttk.Label(terminal_bar, text='Resultados', font=('TkDefaultFont', 11, 'bold')).pack(side='left')
-        ttk.Button(terminal_bar, text='Salvar saída…', command=self.save).pack(side='right')
-        self.trace_button = ttk.Button(terminal_bar, text='Passos da análise', style='CtfInfo.TButton',
-                                       command=self.show_analysis_trace, state='disabled')
+        with_tip(ttk.Button(terminal_bar, text='Salvar saída…', command=self.save), 'Grava o conteúdo de Resultados em um arquivo de texto.').pack(side='right')
+        self.trace_button = with_tip(ttk.Button(terminal_bar, text='Passos da análise', style='CtfInfo.TButton',
+                                       command=self.show_analysis_trace, state='disabled'), 'Mostra as etapas registradas na última análise.')
         self.trace_button.pack(side='right', padx=6)
         ttk.Label(terminal, text='Formato da prova: PMERJ{...}').pack(anchor='w', pady=(0, 4))
+        self.vm_progress = ttk.Progressbar(terminal, maximum=100)
+        self.vm_progress.pack(fill='x', pady=(0, 6))
+        self.vm_progress.pack_forget()
         result_actions = ttk.Frame(terminal)
         result_actions.pack(fill='x', pady=(0, 8))
-        self.stop_button = ttk.Button(result_actions, text='Parar', style='CtfStop.TButton',
-                                      command=self.stop_event.set, state='disabled')
+        self.stop_button = with_tip(
+            ttk.Button(result_actions, text='Parar', style='CtfStop.TButton',
+                       command=self.request_stop, state='disabled'), self.stop_tip)
         self.stop_button.pack(side='left', padx=(0, 6))
-        self.import_guide_button = ttk.Button(result_actions, text='Roteiro da evidência',
-                                               style='CtfInfo.TButton', command=self.show_import_guide)
+        self.continue_vm_button = with_tip(
+            ttk.Button(result_actions, text='Continuar', style='CtfRun.TButton', command=self.resume_vm),
+            'Retoma a inspeção da VM do ponto em que foi pausada.')
+        self.import_guide_button = with_tip(ttk.Button(result_actions, text='Roteiro da evidência',
+                                               style='CtfInfo.TButton', command=self.show_import_guide), 'Abre as instruções de preparação da evidência importada.')
         self.import_guide_button.pack(side='left')
         self.update_import_guide_button()
         self.flag_item = None
@@ -199,7 +214,7 @@ class CtfWindow(tk.Toplevel):
         flag_row.pack(fill='x')
         ttk.Entry(flag_row, textvariable=self.flag_value, state='readonly',
                   font=('TkFixedFont', 15, 'bold')).pack(side='left', fill='x', expand=True)
-        ttk.Button(flag_row, text='Copiar', command=self.copy_flag).pack(side='left', padx=6)
+        with_tip(ttk.Button(flag_row, text='Copiar', command=self.copy_flag), 'Copia a candidata a flag para a área de transferência.').pack(side='left', padx=6)
 
         ttk.Label(self.flag_card, textvariable=self.flag_source, wraplength=470).pack(anchor='w', pady=(6, 0))
         ttk.Label(terminal, textvariable=self.status, wraplength=470).pack(anchor='w',pady=(0,6))
@@ -218,14 +233,14 @@ class CtfWindow(tk.Toplevel):
         self.clues_input = tk.Text(self.clues_panel, height=4, wrap='word')
         self.clues_panel.columnconfigure(0, weight=1)
         self.clues_input.grid(row=0, column=0, columnspan=2, sticky='ew')
-        ttk.Button(self.clues_panel, text='Analisar localmente', style='CtfRun.TButton',
-                   command=self.analyze_pasted_text).grid(row=1, column=0, sticky='ew', pady=(5, 0))
-        ttk.Button(self.clues_panel, text='Ocultar', command=self.clues_panel.pack_forget).grid(
+        with_tip(ttk.Button(self.clues_panel, text='Analisar localmente', style='CtfRun.TButton',
+                   command=self.analyze_pasted_text), 'Analisa o enunciado colado e sugere as ferramentas da aba CTF.').grid(row=1, column=0, sticky='ew', pady=(5, 0))
+        with_tip(ttk.Button(self.clues_panel, text='Ocultar', command=self.clues_panel.pack_forget), 'Recolhe o painel de enunciado e pistas.').grid(
             row=1, column=1, sticky='ew', padx=(6, 0), pady=(5, 0))
-        ttk.Button(self.clues_panel, text='Abrir arquivo…',
-                   command=self.choose_ctf_to_solve).grid(row=2, column=0, sticky='ew', pady=(5, 0))
-        ttk.Button(self.clues_panel, text='Exemplo de enunciado',
-                   command=self.load_clues_example).grid(row=2, column=1, sticky='ew', padx=(6, 0), pady=(5, 0))
+        with_tip(ttk.Button(self.clues_panel, text='Abrir arquivo…',
+                   command=self.choose_ctf_to_solve), 'Seleciona um arquivo de evidência para análise local.').grid(row=2, column=0, sticky='ew', pady=(5, 0))
+        with_tip(ttk.Button(self.clues_panel, text='Exemplo de enunciado',
+                   command=self.load_clues_example), 'Preenche o painel com um enunciado de prática.').grid(row=2, column=1, sticky='ew', padx=(6, 0), pady=(5, 0))
         self.bind('<Control-Alt-d>', self.configure_deepseek)
         self.clues_input.bind('<Control-Return>', self.analyze_pasted_text_deepseek)
         self.bind('<Control-Shift-v>', self.paste_evidence)
@@ -350,21 +365,111 @@ class CtfWindow(tk.Toplevel):
             self.status.set('Cole a evidência antes de conferir flags com a API.')
             return 'break'
         try:
-            key = load_ctf_api_key()
+            key, openrouter = resolve_ctf_api_key()
         except (OSError, UnicodeError) as exc:
             messagebox.showerror('Ler chave da API', str(exc), parent=self)
             return 'break'
-        openrouter = False
-        if not key:
-            key = os.environ.get('OPENROUTER_API_KEY', '').strip()
-            openrouter = bool(key)
-        if not key:
-            key = os.environ.get('DEEPSEEK_API_KEY', '').strip()
         if not key:
             self.status.set('Use Ctrl+Alt+D para configurar a chave.')
             return 'break'
         self.local(lambda: deepseek_flag_report(text, key, openrouter=openrouter))
         return 'break'
+
+    def open_deepseek_terminal(self):
+        terminal = shutil.which('x-terminal-emulator')
+        if not terminal:
+            self.status.set('Abra um terminal e execute cyberpm ctf deepseek.')
+            return
+        entry = Path(__file__).resolve().with_name('cyberpm')
+        command = [sys.executable, str(entry), 'ctf', 'deepseek']
+        if Path(terminal).resolve().name == 'qterminal':
+            command = [shlex.join(command)]
+        try:
+            key, _ = resolve_ctf_api_key()
+            if not key:
+                self.status.set('Configure a chave da API no menu Assistente do CTF.')
+                return
+            subprocess.Popen([terminal, '-e', *command])
+        except (OSError, UnicodeError) as exc:
+            messagebox.showerror('Terminal DeepSeek', str(exc), parent=self)
+
+    def stop_tip(self):
+        if self.vm_resume_gate and self.vm_resume_gate.is_set():
+            return 'Pausa a leitura da VM para que você possa continuar depois.'
+        return 'Solicita a interrupção da operação atual.'
+
+    def request_stop(self):
+        gate = self.vm_resume_gate
+        if gate is not None and gate.is_set():
+            gate.clear()
+            self.vm_progress.stop()
+            self.stop_button.configure(text='Encerrar')
+            self.continue_vm_button.pack(side='left', padx=(0, 6), before=self.import_guide_button)
+            self.vm_status = self.status.get()
+            self.status.set('Inspeção pausada.')
+        else:
+            self.stop_event.set()
+            if gate is not None:
+                self.continue_vm_button.pack_forget()
+                self.stop_button.configure(state='disabled')
+                self.status.set('Encerrando a inspeção…')
+
+    def resume_vm(self):
+        gate = self.vm_resume_gate
+        if gate is None or gate.is_set() or self.stop_event.is_set():
+            return
+        self.stop_button.configure(text='Parar')
+        self.continue_vm_button.pack_forget()
+        self.status.set(self.vm_status or 'Examinando a VM…')
+        if str(self.vm_progress.cget('mode')) == 'indeterminate':
+            self.vm_progress.start(100)
+        gate.set()
+
+    def choose_vm(self):
+        if self.busy:
+            return
+        choice = messagebox.askyesnocancel(
+            'Inspecionar VM', 'A origem é uma pasta?\nSim: pasta. Não: arquivo de disco.', parent=self)
+        if choice is None:
+            return
+        if choice:
+            path = filedialog.askdirectory(parent=self, title='Selecione a pasta da VM')
+        else:
+            path = filedialog.askopenfilename(
+                parent=self, title='Selecione o disco da VM',
+                filetypes=[('Discos de VM', '*.vdi *.vmdk *.qcow2 *.img *.raw')])
+        if not path:
+            return
+        value = simpledialog.askstring(
+            'Formato da flag', 'Vazio usa os formatos comuns. Informe o prefixo antes de {…}, '
+            'separe vários por vírgula ou use * para procurar qualquer prefixo.', parent=self)
+        if value is None:
+            return
+        prefixes = tuple(part.strip() for part in value.split(',') if part.strip())
+        guest_directory = '/'
+        if not choice:
+            value = simpledialog.askstring(
+                'Diretório interno da VM', 'Informe / para ler todo o disco ou escolha um diretório, como /home.',
+                initialvalue='/', parent=self)
+            if value is None:
+                return
+            guest_directory = value.strip() or '/'
+        resume_gate = threading.Event()
+        resume_gate.set()
+        self.vm_resume_gate = resume_gate
+        self.vm_status = ''
+        self.vm_progress.configure(mode='indeterminate', value=0)
+        self.vm_progress.pack(fill='x', pady=(0, 6), before=self.output)
+        self.vm_progress.start(100)
+
+        def inspect():
+            return vm_flag_report(path, self.stop_event, prefixes=prefixes,
+                                  guest_directory=guest_directory, resume_gate=resume_gate,
+                                  progress=lambda status: self.events.put(('status', status)),
+                                  on_percent=lambda value: self.events.put(('vm-progress', value)),
+                                  on_finding=lambda finding: self.events.put(('log', finding + '\n')))
+
+        self.local(inspect, cancellable=True)
 
     def open_importer(self):
         from ctf_import_window import ImportCtfWindow
@@ -663,7 +768,7 @@ class CtfWindow(tk.Toplevel):
             widget = ttk.Entry(row, textvariable=variable)
         widget.pack(side='left', fill='x', expand=True)
         if browse:
-            ttk.Button(row, text='Selecionar…', style='CtfInfo.TButton', command=lambda: self.browse(variable)).pack(side='left', padx=6)
+            with_tip(ttk.Button(row, text='Selecionar…', style='CtfInfo.TButton', command=lambda: self.browse(variable)), 'Escolhe o arquivo a usar neste campo.').pack(side='left', padx=6)
         return variable
 
     def browse(self, variable):
@@ -677,14 +782,14 @@ class CtfWindow(tk.Toplevel):
             variable.set(path)
             self.update_import_guide_button()
 
-    def action(self, frame, text, callback, style='CtfRun.TButton'):
+    def action(self, frame, text, callback, style='CtfRun.TButton', *, tip=None):
         button = ttk.Button(frame, text=text, command=callback, style=style)
         button.pack(anchor='w', pady=3)
         self.buttons.append(button)
         if text == 'Executar':
             HoverTip(button, lambda: 'Programa selecionado: '+self.web_mode.get()+'. Usa a URL e o cookie dos campos.')
         else:
-            HoverTip(button, ACTION_TOOLS.get(text, 'Abre '+text+' para a ferramenta selecionada.'))
+            HoverTip(button, tip or ACTION_TOOLS[text])
 
     def example_buttons(self, frame, kind, *, additional=None):
         group = self.tab_group(frame, 'Praticar com exemplos')
@@ -816,7 +921,7 @@ class CtfWindow(tk.Toplevel):
                 tag = 'ctf-answer'
             elif re.match(r'^\d+\. ', stripped):
                 tag = 'ctf-step'
-            elif FLAG_PATTERN.search(line):
+            elif lowered.startswith('candidata a flag ·') or FLAG_PATTERN.search(line):
                 tag = 'ctf-flag'
             insert_terminal(self.output, line, tag)
 
@@ -920,7 +1025,7 @@ class CtfWindow(tk.Toplevel):
         ttk.Label(right,text='Sufixos, um por linha (opcional)').pack(anchor='w')
         self.suffixes = ScrolledText(right,height=4,width=30); self.suffixes.pack(fill='x')
         self.variations = tk.BooleanVar(value=True)
-        ttk.Checkbutton(custom,text='Incluir minúsculas, MAIÚSCULAS e Inicial maiúscula',variable=self.variations).pack(anchor='w',pady=5)
+        with_tip(ttk.Checkbutton(custom,text='Incluir minúsculas, MAIÚSCULAS e Inicial maiúscula',variable=self.variations), 'Gera variantes em minúsculas, maiúsculas e com inicial maiúscula.').pack(anchor='w',pady=5)
         bar = ttk.Frame(custom); bar.pack(fill='x')
         self.action(bar,'Gerar prévia',self.generate_list)
         self.action(bar,'Gerar e salvar .txt',lambda:self.generate_list(save=True),'CtfInfo.TButton')
@@ -949,7 +1054,7 @@ class CtfWindow(tk.Toplevel):
         self.note(frame, 'Use um PCAP para encontrar IPs, protocolos e possíveis flags. Para reconstruir uma conversa, abra Fluxos TCP.')
         files = self.tab_group(frame, 'Captura local')
         ttk.Entry(files, textvariable=self.capture).pack(side='left', fill='x', expand=True)
-        ttk.Button(files, text='Selecionar…', command=lambda: self.browse(self.capture)).pack(side='left', padx=(6, 0))
+        with_tip(ttk.Button(files, text='Selecionar…', command=lambda: self.browse(self.capture)), 'Seleciona a captura de rede a ser analisada.').pack(side='left', padx=(6, 0))
         self.network_profile = self.field(frame, 'Protocolo', 'Visão geral',
                                           choices=list(NETWORK_FILTERS), on_select=self.network_profile_selected)
         bar = ttk.Frame(frame)
@@ -957,8 +1062,8 @@ class CtfWindow(tk.Toplevel):
         self.action(bar, 'Ler captura', self.read_network_capture)
         self.action(bar, 'Wireshark', lambda: self.external(self.network_wireshark_command),
                     'CtfInfo.TButton')
-        ttk.Button(bar, text='Fluxos TCP…', style='CtfInfo.TButton', command=self.open_network_stream
-                   ).pack(side='left', padx=6)
+        with_tip(ttk.Button(bar, text='Fluxos TCP…', style='CtfInfo.TButton', command=self.open_network_stream
+                   ), 'Abre a seleção de fluxos TCP para reconstruir uma conversa da captura.').pack(side='left', padx=6)
 
         addresses = self.tab_group(frame, 'Endereços do laboratório')
         self.action(addresses, 'Conferir IPs', self.show_network_addresses, 'CtfInfo.TButton')
@@ -1169,7 +1274,7 @@ class CtfWindow(tk.Toplevel):
         tag = self.field(frame, 'Tag separada em hexadecimal, se informada')
         aad = self.field(frame, 'AAD em hexadecimal, se informado')
         padding = tk.BooleanVar()
-        ttk.Checkbutton(frame, text='Remover PKCS#7', variable=padding).pack(anchor='w')
+        with_tip(ttk.Checkbutton(frame, text='Remover PKCS#7', variable=padding), 'Remove o preenchimento PKCS#7 da saída decifrada.').pack(anchor='w')
 
         def identify():
             selected, hint = mode_hints(source.get('1.0', 'end-1c'))
@@ -1206,16 +1311,17 @@ class CtfWindow(tk.Toplevel):
             output.configure(state='disabled')
             status.set('Decifração concluída.')
 
-        ttk.Button(detection, text='Identificar modo', style='CtfInfo.TButton',
-                   command=identify).pack(anchor='w', pady=(4, 0))
+        with_tip(ttk.Button(detection, text='Identificar modo', style='CtfInfo.TButton',
+                   command=identify), 'Sugere o modo AES a partir dos campos preenchidos.').pack(anchor='w', pady=(4, 0))
         actions = ttk.Frame(frame)
         actions.pack(fill='x', pady=6)
-        for label, callback, style in (
-            ('Carregar exemplo', example, 'CtfExample.TButton'),
-            ('Decifrar', decrypt, 'CtfRun.TButton'),
-            ('Guia de codificação', lambda: self.show_full_guide('Codificação'), 'CtfInfo.TButton'),
+        for label, callback, style, action_tip in (
+            ('Carregar exemplo', example, 'CtfExample.TButton', 'Preenche a caixa com um exemplo do modo AES selecionado.'),
+            ('Decifrar', decrypt, 'CtfRun.TButton', 'Decifra o conteúdo usando a chave e os parâmetros informados.'),
+            ('Guia de codificação', lambda: self.show_full_guide('Codificação'), 'CtfInfo.TButton',
+             'Abre o manual de codificação e criptografia.'),
         ):
-            ttk.Button(actions, text=label, style=style, command=callback).pack(side='left', padx=(0, 6))
+            with_tip(ttk.Button(actions, text=label, style=style, command=callback), action_tip).pack(side='left', padx=(0, 6))
         ttk.Label(frame, textvariable=status, wraplength=740).pack(anchor='w')
         output = ScrolledText(frame, state='disabled', height=4, wrap='word')
         output.pack(fill='both', expand=True, pady=(6, 0))
@@ -1277,8 +1383,8 @@ class CtfWindow(tk.Toplevel):
         self.action(http_actions, 'Ler resposta HTTP salva', self.read_http_file, 'CtfInfo.TButton')
         self.action(http_actions, 'Buscar flag.txt na pasta…', self.find_flag_files, 'CtfInfo.TButton')
         advanced = tk.BooleanVar(value=False)
-        ttk.Checkbutton(frame, text='Ferramentas especiais de arquivo', variable=advanced,
-                        command=lambda: toggle_special()).pack(anchor='w', pady=(0, 5))
+        with_tip(ttk.Checkbutton(frame, text='Ferramentas especiais de arquivo', variable=advanced,
+                        command=lambda: toggle_special()), 'Mostra ferramentas para investigar imagens, dados XOR e binários.').pack(anchor='w', pady=(0, 5))
         special = self.tab_group(frame, 'Esteganografia, XOR e binários')
         image_actions = ttk.Frame(special)
         image_actions.pack(fill='x')
@@ -1506,7 +1612,7 @@ class CtfWindow(tk.Toplevel):
         self.hash_input = ScrolledText(frame, height=7, wrap='word')
         self.hash_input.pack(fill='x')
         self.include_hex_hashes = tk.BooleanVar(value=True)
-        ttk.Checkbutton(frame, text='Incluir candidatos em hexadecimal', variable=self.include_hex_hashes).pack(anchor='w')
+        with_tip(ttk.Checkbutton(frame, text='Incluir candidatos em hexadecimal', variable=self.include_hex_hashes), 'Inclui sequências hexadecimais entre os candidatos a hash.').pack(anchor='w')
         actions = ttk.Frame(frame)
         actions.pack(fill='x')
         self.action(actions, 'Abrir texto…', self.open_hash_text, 'CtfInfo.TButton')
@@ -1581,7 +1687,7 @@ class CtfWindow(tk.Toplevel):
         self.action(frame, 'Exemplo de leitura de resultado', lambda: self.explain(example), 'CtfExample.TButton')
         callback = self.tool_actions.get(name)
         if callback:
-            self.action(frame, f'Abrir {name}', callback)
+            self.action(frame, f'Abrir {name}', callback, tip=f'Abre a janela do {name}.')
 
     def mission_guide_tab(self, frame):
         from ctf_manual import ELO_FRAGIL_MISSIONS
@@ -1591,7 +1697,8 @@ class CtfWindow(tk.Toplevel):
         self.action(frame, 'Roteiro da prova offline',
                     lambda: self.show_full_guide('Roteiro da prova offline'), 'CtfInfo.TButton')
         for title in ELO_FRAGIL_MISSIONS:
-            self.action(frame, title, lambda section=title: self.show_full_guide(section), 'CtfInfo.TButton')
+            self.action(frame, title, lambda section=title: self.show_full_guide(section), 'CtfInfo.TButton',
+                        tip='Abre o enunciado e as instruções desta missão no manual.')
 
     def choose_pdf_guide(self):
         if self.busy:
@@ -1654,8 +1761,8 @@ class CtfWindow(tk.Toplevel):
             field = ScrolledText(group, height=7, wrap='word')
             field.pack(fill='both', expand=True)
             inputs.append(field)
-            ttk.Button(group, text='Carregar resposta UTF-8…',
-                       command=lambda widget=field: self.load_review_response(panel, widget)).pack(anchor='w')
+            with_tip(ttk.Button(group, text='Carregar resposta UTF-8…',
+                       command=lambda widget=field: self.load_review_response(panel, widget)), 'Carrega uma resposta HTTP salva em UTF-8 neste campo.').pack(anchor='w')
 
         if example:
             inputs[0].insert('1.0', 'HTTP/1.1 200 OK\nContent-Type: application/json\n\n{"relatorio": 42}')
@@ -1672,7 +1779,7 @@ class CtfWindow(tk.Toplevel):
             self.explain(report)
             self.status.set('Comparação concluída. Veja o relatório na saída.')
 
-        ttk.Button(frame, text='Comparar respostas', command=compare).pack(anchor='w')
+        with_tip(ttk.Button(frame, text='Comparar respostas', command=compare), 'Compara status, cabeçalhos e corpo das duas respostas informadas.').pack(anchor='w')
 
     def load_review_response(self, panel, field):
         path = filedialog.askopenfilename(parent=panel, title='Carregar resposta HTTP')
@@ -1820,7 +1927,8 @@ class CtfWindow(tk.Toplevel):
         if self.tool_actions:
             shortcuts = self.tab_group(frame, 'Ferramentas do CyberPM')
             for name, callback in self.tool_actions.items():
-                self.action(shortcuts, 'Abrir '+name, callback, 'CtfInfo.TButton')
+                self.action(shortcuts, 'Abrir '+name, callback, 'CtfInfo.TButton',
+                            tip=f'Abre a janela de {name} no CyberPM.')
 
     def show_offline_tools(self):
         programs = ('ip', 'ss', 'tshark', 'wireshark', 'file', 'strings', 'exiftool',
@@ -2018,8 +2126,15 @@ class CtfWindow(tk.Toplevel):
                 self.output.see('end')
                 self.output.configure(state='disabled')
             elif kind == 'status':
-                if not self.stop_event.is_set():
+                if self.vm_resume_gate is not None:
+                    self.vm_status = value
+                if not self.stop_event.is_set() and (self.vm_resume_gate is None or self.vm_resume_gate.is_set()):
                     self.status.set(value)
+            elif kind == 'vm-progress':
+                if str(self.vm_progress.cget('mode')) == 'indeterminate':
+                    self.vm_progress.stop()
+                    self.vm_progress.configure(mode='determinate')
+                self.vm_progress.configure(value=value)
             elif kind == 'evidence-result':
                 self.show_evidence_result(value)
             elif kind == 'ctf-flags':
@@ -2029,9 +2144,13 @@ class CtfWindow(tk.Toplevel):
                 local = value if kind == 'plan-complete' else None
                 value = 0 if kind == 'plan-complete' else value
                 self.busy = False
+                self.vm_resume_gate = None
+                self.continue_vm_button.pack_forget()
+                self.vm_progress.stop()
+                self.vm_progress.pack_forget()
                 for button in self.buttons:
                     button.configure(state='normal')
-                self.stop_button.configure(state='disabled')
+                self.stop_button.configure(text='Parar', state='disabled')
                 self.status.set('Interrompido.' if self.stop_event.is_set() else
                                 'Concluído.' if value == 0 else f'Falha ou resultado parcial (código {value}). Leia a saída.')
                 extracted = getattr(self, 'pending_extract', None)

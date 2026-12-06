@@ -10,6 +10,7 @@ from tkinter import filedialog, messagebox, ttk
 from tkinter.scrolledtext import ScrolledText
 from terminal_view import configure_terminal, insert_terminal
 
+from ctf_help import with_tip
 from ctf_theme import configure_ctf_styles
 from ctf_tools import save_wordlist
 
@@ -167,8 +168,8 @@ class StudyListsWindow(tk.Toplevel):
         numeric = self.panels[MODES[0]]
         for label, value in (('Início', self.start), ('Fim (inclusive)', self.end)):
             self.field(numeric, label, value)
-        ttk.Checkbutton(numeric, text='Preencher com zeros à esquerda', variable=self.pad_numbers,
-                        command=self.update_padding).pack(anchor='w', pady=(0, 4))
+        with_tip(ttk.Checkbutton(numeric, text='Preencher com zeros à esquerda', variable=self.pad_numbers,
+                        command=self.update_padding), 'Completa os números com zeros até a largura configurada.').pack(anchor='w', pady=(0, 4))
         self.width_entry = self.field(numeric, 'Dígitos mínimos', self.width)
         self.update_padding()
         ttk.Label(numeric, text='De 0 a 999, a lista tem 1000 valores: 0, 1, 2, …, 999.').pack(anchor='w')
@@ -197,15 +198,15 @@ class StudyListsWindow(tk.Toplevel):
         self.names_input = self.dataset_field(columns, 'Nomes', PRESETS['Nomes próprios (exemplos)'])
         self.clubs_input = self.dataset_field(columns, 'Clubes', PRESETS['Clubes brasileiros (exemplos)'])
         self.case_controls = ttk.Frame(frame)
-        ttk.Checkbutton(self.case_controls, text='Incluir minúsculas', variable=self.lower).pack(side='left')
-        ttk.Checkbutton(self.case_controls, text='Incluir MAIÚSCULAS', variable=self.upper).pack(side='left', padx=8)
+        with_tip(ttk.Checkbutton(self.case_controls, text='Incluir minúsculas', variable=self.lower), 'Acrescenta versões em minúsculas aos termos gerados.').pack(side='left')
+        with_tip(ttk.Checkbutton(self.case_controls, text='Incluir MAIÚSCULAS', variable=self.upper), 'Acrescenta versões em maiúsculas aos termos gerados.').pack(side='left', padx=8)
         controls = ttk.Frame(frame)
         controls.pack(fill='x', pady=(0, 8))
         self.actions = controls
-        ttk.Button(controls, text='Gerar lista completa', style='CtfRun.TButton', command=self.generate).pack(side='left')
+        with_tip(ttk.Button(controls, text='Gerar lista completa', style='CtfRun.TButton', command=self.generate), 'Gera os dados com as opções selecionadas e mostra o resultado.').pack(side='left')
         for format_name in ('TXT', 'CSV'):
-            ttk.Button(controls, text='Exportar '+format_name,
-                       command=lambda fmt=format_name: self.generate(fmt)).pack(side='left', padx=6)
+            with_tip(ttk.Button(controls, text='Exportar '+format_name,
+                       command=lambda fmt=format_name: self.generate(fmt)), f'Gera os dados selecionados e salva em um arquivo {format_name}.').pack(side='left', padx=6)
         ttk.Label(frame, textvariable=self.status, wraplength=560).pack(anchor='w', pady=(0, 6))
         self.output = ScrolledText(frame, height=12, wrap='none', state='disabled')
         configure_terminal(self.output)

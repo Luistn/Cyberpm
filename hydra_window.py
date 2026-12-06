@@ -15,7 +15,7 @@ from terminal_view import configure_terminal, insert_terminal
 from sherlock_window import run_process
 from ctf_examples import CtfExamples
 from ctf_theme import configure_ctf_styles
-from ctf_help import HoverTip, hydra_terminal, show_document
+from ctf_help import HoverTip, hydra_terminal, show_document, with_tip
 
 
 def build_command(executable, arguments):
@@ -135,10 +135,13 @@ class HydraWindow(tk.Toplevel):
             entry = ttk.Entry(frame, textvariable=variable)
             entry.grid(row=row, column=1, sticky='ew', pady=3)
             self.controls.append(entry)
-        for row, label, command in ((4, 'Selecionar...', self.browse_words),
-                                     (9, 'Baixar com wget', self.download)):
+        for row, label, command, tip in (
+            (4, 'Selecionar...', self.browse_words, 'Seleciona um arquivo local para usar como lista de palavras.'),
+            (9, 'Baixar com wget', self.download, 'Baixa a lista de palavras da URL preenchida.'),
+        ):
             button = ttk.Button(frame, text=label, style='Accent.TButton' if row == 9 else 'Brute.TButton', command=command)
             button.grid(row=row, column=2, padx=(8, 0))
+            HoverTip(button, tip)
             self.controls.append(button)
         ttk.Label(frame, text='Servico').grid(row=10, column=0, sticky='w')
         self.service_box = ttk.Combobox(frame, textvariable=self.service, values=SERVICES, state='readonly')
@@ -177,6 +180,11 @@ class HydraWindow(tk.Toplevel):
         guide.pack(side='left')
         code = ttk.Button(extra,text='Ver comando / código',style='CtfRun.TButton',command=self.show_code)
         code.pack(side='left',padx=8)
+        HoverTip(self.browse_button, 'Seleciona o executável do Hydra.')
+        HoverTip(create, 'Abre o editor para criar uma lista de palavras.')
+        HoverTip(check, 'Encerra o teste assim que uma senha válida for encontrada.')
+        HoverTip(self.stop_button, 'Solicita a interrupção do teste atual.')
+        HoverTip(help_button, 'Mostra como preencher as opções do serviço selecionado.')
         HoverTip(guide,'Hydra: guia para testar candidatas contra o login do laboratório.')
         HoverTip(code,'Mostra o comando hydra com o host, usuário, lista, porta e opções atuais.')
         HoverTip(self.start_button,'Hydra envia as tentativas ao serviço de laboratório selecionado.')
@@ -275,7 +283,8 @@ class HydraWindow(tk.Toplevel):
             self.wordlist.set(path)
             self.status.set(f'Wordlist salva: {count} senhas sem duplicatas.')
             editor.title(f'Wordlist salva - {count} senhas')
-        ttk.Button(editor, text='Salvar e selecionar', style='Start.TButton', command=save).pack(pady=(0, 10))
+        with_tip(ttk.Button(editor, text='Salvar e selecionar', style='Start.TButton', command=save),
+                 'Salva a lista como TXT e seleciona o arquivo para o teste.').pack(pady=(0, 10))
 
     def launch(self, args, tool='Hydra'):
         self.running = True

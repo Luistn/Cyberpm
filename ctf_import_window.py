@@ -9,7 +9,7 @@ from terminal_view import configure_terminal
 import webbrowser
 import zipfile
 
-from ctf_help import HoverTip, shell_command, show_document
+from ctf_help import HoverTip, shell_command, show_document, with_tip
 from ctf_importer import import_ctf_lab_results, import_package, write_template, zip_requires_password
 from ctf_theme import configure_ctf_styles
 from ctf_tools import FLAG_PATTERN, local_evidence_guide, target_url
@@ -63,18 +63,18 @@ class ImportCtfWindow(tk.Toplevel):
         self.source_entry = ttk.Entry(row,textvariable=self.source)
         self.source_entry.pack(side='left',fill='x',expand=True)
         self.source_entry.bind('<Return>', lambda _event: self.start())
-        ttk.Button(row,text='Arquivo ou ZIP…',style='CtfInfo.TButton',command=self.browse_file).pack(side='left',padx=6)
-        ttk.Button(row,text='Pasta…',style='CtfInfo.TButton',command=self.browse_folder).pack(side='left')
+        with_tip(ttk.Button(row,text='Arquivo ou ZIP…',style='CtfInfo.TButton',command=self.browse_file), 'Seleciona um arquivo de evidência ou um pacote ZIP.').pack(side='left',padx=6)
+        with_tip(ttk.Button(row,text='Pasta…',style='CtfInfo.TButton',command=self.browse_folder), 'Seleciona uma pasta com as evidências do desafio.').pack(side='left')
         bar = ttk.Frame(frame)
         bar.pack(fill='x',pady=7)
-        self.import_button = ttk.Button(bar,text='Importar / abrir',style='CtfRun.TButton',command=self.start)
+        self.import_button = with_tip(ttk.Button(bar,text='Importar / abrir',style='CtfRun.TButton',command=self.start), 'Importa a origem escolhida e lista as evidências disponíveis.')
         self.import_button.pack(side='left')
-        self.stop_button = ttk.Button(bar,text='Parar',style='CtfStop.TButton',command=self.stop.set,state='disabled')
+        self.stop_button = with_tip(ttk.Button(bar,text='Parar',style='CtfStop.TButton',command=self.stop.set,state='disabled'), 'Solicita a interrupção da importação em andamento.')
         self.stop_button.pack(side='left',padx=8)
         ttk.Label(bar,text='Limite de extração (MiB)').pack(side='left')
         self.limit = tk.StringVar(value='512')
         ttk.Entry(bar,textvariable=self.limit,width=7).pack(side='left',padx=6)
-        ttk.Button(bar,text='Criar ZIP modelo…',style='CtfExample.TButton',command=self.template).pack(side='left')
+        with_tip(ttk.Button(bar,text='Criar ZIP modelo…',style='CtfExample.TButton',command=self.template), 'Grava um ZIP de exemplo com a estrutura aceita pelo importador.').pack(side='left')
         self.status = tk.StringVar(value='Escolha os arquivos ou informe uma URL abaixo.')
         ttk.Label(frame,textvariable=self.status,wraplength=960).pack(anchor='w',pady=5)
         files_frame = ttk.Frame(frame)
@@ -100,8 +100,8 @@ class ImportCtfWindow(tk.Toplevel):
         self.open_selected_button = ttk.Button(tool_bar, text='Abrir evidência', style='CtfRun.TButton',
                                                command=self.send_file, state='disabled')
         self.open_selected_button.pack(side='left', padx=8)
-        self.setup_button = ttk.Button(tool_bar, text='Preparação da VM', style='CtfInfo.TButton',
-                                       command=self.commands, state='disabled')
+        self.setup_button = with_tip(ttk.Button(tool_bar, text='Preparação da VM', style='CtfInfo.TButton',
+                                       command=self.commands, state='disabled'), 'Mostra as instruções de preparação da VM da evidência selecionada.')
         self.setup_button.pack(side='left')
         HoverTip(self.open_selected_button, 'Abre o arquivo selecionado na aba indicada.')
         self.document = ScrolledText(frame,height=12,wrap='word',state='disabled')
@@ -114,10 +114,10 @@ class ImportCtfWindow(tk.Toplevel):
         self.url = tk.StringVar()
         ttk.Label(url_bar,text='URL do laboratório').pack(side='left',padx=(0,7))
         ttk.Entry(url_bar,textvariable=self.url).pack(side='left',fill='x',expand=True)
-        ttk.Button(url_bar,text='Usar URL em Web e sessão',style='CtfRun.TButton',command=self.send_url).pack(side='left',padx=7)
-        ttk.Button(url_bar,text='Abrir no navegador',style='CtfInfo.TButton',command=self.open_browser).pack(side='left')
-        ttk.Button(url_bar,text='Catálogo do CTF Lab',style='CtfInfo.TButton',
-                   command=self.start_ctf_lab_import).pack(side='left',padx=7)
+        with_tip(ttk.Button(url_bar,text='Usar URL em Web e sessão',style='CtfRun.TButton',command=self.send_url), 'Preenche a URL do laboratório na aba Web e sessão.').pack(side='left',padx=7)
+        with_tip(ttk.Button(url_bar,text='Abrir no navegador',style='CtfInfo.TButton',command=self.open_browser), 'Abre a URL do laboratório no navegador padrão.').pack(side='left')
+        with_tip(ttk.Button(url_bar,text='Catálogo do CTF Lab',style='CtfInfo.TButton',
+                   command=self.start_ctf_lab_import), 'Carrega o catálogo de desafios do CTF Lab.').pack(side='left',padx=7)
         self.poll_id = self.after(100,self.poll)
         self.protocol('WM_DELETE_WINDOW',self.close)
         self.bind('<Destroy>',self.on_destroy,add='+')

@@ -6,6 +6,7 @@ import os, json, queue, re, shutil, subprocess, threading, time, csv, html
 import sys
 import shlex
 from ui import events as ui_events, prefs, process, telegram_client, theme, widgets
+from ui.window_visibility import WindowVisibility
 from ui.log_model import LogModel, MAX_LINHAS
 from ui.phase_meta import PHASES, ESSENTIAL, BUG_BOUNTY_PHASES
 from gui_helpers import log_tag, scoped_subdomains, report_links, report_path_link, execution_outcome, secret_rows
@@ -246,6 +247,7 @@ class Cyberpm:
         root.bind_all('<Control-l>', self.open_deepseek_credentials)
         root.bind_all('<Control-L>', self.open_deepseek_credentials)
         root.bind_all('<F1>', self.open_ctf_manual)
+        self.window_visibility = WindowVisibility(root)
         self.refresh_ports()
         if self.output_dir: self.report_btn.configure(state='normal')
         root.after(150,self.poll); root.protocol('WM_DELETE_WINDOW',self.close)
@@ -292,15 +294,20 @@ class Cyberpm:
     def build(self):
         self.theme()
         self.main_frame=tk.Frame(self.root,bg=BG)
-        sidebar=tk.Frame(self.main_frame,bg=PANEL,width=180)
-        sidebar.pack(side='left',fill='y')
-        sidebar.pack_propagate(False)
-        sidebar_menu=self.scrollcol(sidebar)
+        self.sidebar=tk.Frame(self.main_frame,bg=PANEL,width=180)
+        self.sidebar.pack(side='left',fill='y')
+        self.sidebar.pack_propagate(False)
+        sidebar_menu=self.scrollcol(self.sidebar)
         tk.Label(sidebar_menu,text='AUDITORIA E GUIAS',bg=PANEL,fg=MUTED,font=(self.F,10,'bold')).pack(anchor='w',padx=12,pady=(18,10))
         self.tool_windows={}
         self.content_frame=tk.Frame(self.main_frame,bg=BG)
         self.content_frame.pack(side='left',fill='both',expand=True)
         head=tk.Frame(self.content_frame,bg=BG); head.pack(fill='x',padx=18,pady=(14,8))
+        menu_button = ttk.Button(head, text='☰', width=3, style='Toolbar.TButton',
+                                 command=self.toggle_sidebar)
+        menu_button.pack(side='left', padx=(0, 8))
+        HoverTip(menu_button, lambda: 'Fechar menu lateral' if self.sidebar.winfo_manager()
+                 else 'Abrir menu lateral')
         assistant = ttk.Button(head, text='✦', width=3, style='Toolbar.TButton', command=self.open_ctf_assistant)
         assistant.pack(side='right', padx=(8, 0))
         HoverTip(assistant, 'Assistente do CTF')
@@ -386,6 +393,12 @@ class Cyberpm:
         self.sec_right(right)
         self.welcome=WelcomeScreen(self.root,self.show_main)
         self.welcome.pack(fill='both',expand=True)
+
+    def toggle_sidebar(self):
+        if self.sidebar.winfo_manager():
+            self.sidebar.pack_forget()
+        else:
+            self.sidebar.pack(side='left', fill='y', before=self.content_frame)
 
     def open_tool_window(self,title):
         window=self.tool_windows[title]

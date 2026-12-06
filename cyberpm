@@ -50,8 +50,9 @@ def main():
     local_commands = {
         'revisar-exposicao': 'rce_surfaces.py',
         'exportar-sarif': 'sarif_export.py',
+        'ctf': 'ctf_cli.py',
     }
-    p.epilog += ' | cyberpm revisar-exposicao --help | cyberpm exportar-sarif --help'
+    p.epilog += ' | cyberpm revisar-exposicao --help | cyberpm exportar-sarif --help | cyberpm ctf --help'
     command = local_commands.get(sys.argv[1]) if len(sys.argv) > 1 else None
     if command:
         return subprocess.call([sys.executable, str(BASE / command), *sys.argv[2:]])

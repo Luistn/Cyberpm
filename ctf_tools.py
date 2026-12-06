@@ -437,6 +437,16 @@ def load_ctf_api_key():
         return ''
 
 
+def resolve_ctf_api_key():
+    key = load_ctf_api_key()
+    if key:
+        return key, key.startswith('sk-or-v1-')
+    key = os.environ.get('OPENROUTER_API_KEY', '').strip()
+    if key:
+        return key, True
+    return os.environ.get('DEEPSEEK_API_KEY', '').strip(), False
+
+
 def deepseek_flag_report(text, api_key, *, openrouter=False):
     if not text.strip() or len(text) > 12000:
         raise ValueError('Cole entre 1 e 12.000 caracteres de evidência.')

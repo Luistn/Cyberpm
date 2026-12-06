@@ -4,7 +4,7 @@ import tkinter as tk
 from tkinter.scrolledtext import ScrolledText
 
 from ctf_command_reference import COMMAND_REFERENCE
-from ctf_help import OFFLINE_CTF_GUIDE, OFFLINE_FLAG_SCRIPT, TOOL_GUIDES
+from ctf_help import OFFLINE_CTF_GUIDE, OFFLINE_FLAG_SCRIPT, TOOL_GUIDES, with_tip
 from system_clipboard import write_text
 
 
@@ -322,8 +322,8 @@ def open_ctf_manual(parent, section=None):
 
     footer = tk.Frame(article, bg=black)
     footer.pack(fill='x', pady=(8, 0))
-    tk.Button(footer, text='Copiar seção', command=copy_section, bg=green, fg=black,
-              activebackground='#bbf7d0', relief='flat', padx=10, pady=4).pack(side='left')
+    with_tip(tk.Button(footer, text='Copiar seção', command=copy_section, bg=green, fg=black,
+              activebackground='#bbf7d0', relief='flat', padx=10, pady=4), 'Copia a seção aberta do manual para a área de transferência.').pack(side='left')
     status = tk.StringVar()
     tk.Label(footer, textvariable=status, bg=black, fg=green).pack(side='left', padx=8)
     window.select_section = select_section

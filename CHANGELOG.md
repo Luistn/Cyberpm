@@ -1,4 +1,10 @@
-# Em desenvolvimento
+# v1.7.50
+
+- A área CTF lê pastas e discos de VM em modo somente leitura, com prefixos configuráveis, progresso e achados em tempo real.
+- A inspeção mostra o arquivo e a posição em bytes de cada candidata a flag, com opção de pausar e continuar.
+- O terminal DeepSeek reutiliza a chave do CTF, transmite as respostas em tempo real e aceita arquivos de texto selecionados.
+- A navegação lateral pode ser recolhida pelo botão ☰. No X11, Ctrl+A oculta as janelas do CyberPM e Ctrl+B as restaura.
+- Os botões e opções da área CTF incluem descrições ao passar o mouse.
 
 - A aba Estudos do CTF inclui exercícios com respostas e uma captura de exemplo.
 - O comando `cyberpm` abre a interface sem consultar o GitHub. A atualização é iniciada com `--atualizar`.

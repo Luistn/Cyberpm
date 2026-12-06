@@ -54,25 +54,52 @@ def save_config(api_key, provider, model):
             temporary.unlink(missing_ok=True)
 
 
-def chat_completion(api_key, provider, model, messages, timeout=90, *, temperature=None, max_tokens=1800):
-    """Call the selected OpenAI-compatible provider without logging its credential."""
+def chat_request(api_key, provider, model, messages, *, stream, temperature=None, max_tokens=1800):
     if provider not in PROVIDERS:
         raise ValueError('Provedor de IA desconhecido.')
     payload = {'model': model or PROVIDERS[provider]['model'], 'messages': messages,
-               'stream': False, 'max_tokens': max_tokens}
+               'stream': stream, 'max_tokens': max_tokens}
     if temperature is not None:
         payload['temperature'] = temperature
-    body = json.dumps(payload).encode('utf-8')
-    headers = {'Authorization': 'Bearer ' + api_key,
-               'Content-Type': 'application/json'}
+    headers = {'Authorization': 'Bearer ' + api_key, 'Content-Type': 'application/json'}
     if provider == 'OpenRouter':
         headers.update({'HTTP-Referer': 'https://github.com/Luistn/Cyberpm',
                         'X-Title': 'Cyberpm'})
-    request = Request(PROVIDERS[provider]['endpoint'], data=body,
-                      headers=headers, method='POST')
+    return Request(PROVIDERS[provider]['endpoint'], data=json.dumps(payload).encode('utf-8'),
+                   headers=headers, method='POST')
+
+
+def chat_completion(api_key, provider, model, messages, timeout=90, *, temperature=None, max_tokens=1800):
+    """Call the selected OpenAI-compatible provider without logging its credential."""
+    request = chat_request(api_key, provider, model, messages, stream=False,
+                           temperature=temperature, max_tokens=max_tokens)
     with urlopen(request, timeout=timeout) as response:
         payload = json.loads(response.read(4_000_000).decode('utf-8'))
     return payload['choices'][0]['message']['content']
+
+
+def stream_chat_completion(api_key, provider, model, messages):
+    """Yield text deltas from the provider's server-sent events."""
+    request = chat_request(api_key, provider, model, messages, stream=True, max_tokens=4096)
+    with urlopen(request, timeout=90) as response:
+        for raw in response:
+            if not raw.startswith(b'data:'):
+                continue
+            data = raw[5:].strip()
+            if data == b'[DONE]':
+                return
+            try:
+                event = json.loads(data)
+                if event.get('error'):
+                    raise ValueError('O provedor reportou um erro durante a resposta.')
+                choices = event.get('choices') or []
+                if choices:
+                    content = choices[0].get('delta', {}).get('content')
+                    if isinstance(content, str) and content:
+                        yield content
+            except (AttributeError, IndexError, KeyError, TypeError) as exc:
+                raise ValueError('O provedor enviou um evento inesperado.') from exc
+    raise ValueError('O provedor encerrou a resposta antes de concluí-la.')
 
 
 class DeepSeekAssistant(tk.Toplevel):

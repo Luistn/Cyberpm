@@ -9,6 +9,7 @@ import threading
 import tkinter as tk
 from tkinter import messagebox, ttk
 from tkinter.scrolledtext import ScrolledText
+from ctf_help import with_tip
 from terminal_view import configure_terminal, insert_terminal
 
 
@@ -49,10 +50,10 @@ class GdbTerminal(tk.Toplevel):
 
         row = ttk.Frame(frame)
         row.pack(fill='x', pady=(7, 3))
-        ttk.Button(row, text='Executar (run)', command=lambda: self.send_command('run', program_input=False)).pack(side='left')
-        ttk.Button(row, text='Ver argumentos de strcmp', command=self.inspect_compare).pack(side='left', padx=5)
-        ttk.Button(row, text='Continuar', command=lambda: self.send_command('continue', program_input=False)).pack(side='left')
-        ttk.Button(row, text='Interromper', command=self.interrupt).pack(side='left', padx=5)
+        with_tip(ttk.Button(row, text='Executar (run)', command=lambda: self.send_command('run', program_input=False)), 'Inicia o programa local dentro do GDB.').pack(side='left')
+        with_tip(ttk.Button(row, text='Ver argumentos de strcmp', command=self.inspect_compare), 'Mostra os argumentos da comparação strcmp na pausa atual.').pack(side='left', padx=5)
+        with_tip(ttk.Button(row, text='Continuar', command=lambda: self.send_command('continue', program_input=False)), 'Retoma a execução do programa até a próxima pausa ou até o fim.').pack(side='left')
+        with_tip(ttk.Button(row, text='Interromper', command=self.interrupt), 'Interrompe a execução para devolver o controle ao GDB.').pack(side='left', padx=5)
 
         command_row = ttk.Frame(frame)
         command_row.pack(fill='x')
@@ -60,7 +61,7 @@ class GdbTerminal(tk.Toplevel):
         entry = ttk.Entry(command_row, textvariable=self.command)
         entry.pack(side='left', fill='x', expand=True)
         entry.bind('<Return>', self.send_entry)
-        ttk.Button(command_row, text='Enviar linha', command=self.send_entry).pack(side='left', padx=(7, 0))
+        with_tip(ttk.Button(command_row, text='Enviar linha', command=self.send_entry), 'Envia a linha digitada ao GDB ou à entrada do programa em execução.').pack(side='left', padx=(7, 0))
         ttk.Label(frame, textvariable=self.status).pack(anchor='w', pady=(5, 0))
         self.protocol('WM_DELETE_WINDOW', self.close)
         self.bind('<Destroy>', self.on_destroy, add='+')

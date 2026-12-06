@@ -299,6 +299,57 @@ ACTION_TOOLS = {
     'Limpar exemplo e saída': 'Esvazia os campos e a saída desta ferramenta.',
     'Abrir no navegador': 'Abre a URL no navegador padrão do sistema.',
     'Instalar pacote escolhido': 'APT instala o pacote do Kali escolhido, com autenticação do sistema.',
+    'Limpar': 'Limpa os campos do exemplo desta aba.',
+    'Sequências, modelos e CSV…': 'Abre o gerador de sequências e dados de teste, com exportação TXT e CSV.',
+    'Ler captura': 'Lê a captura local com o filtro de protocolo selecionado.',
+    'Wireshark': 'Abre a captura de rede atual no Wireshark.',
+    'Conferir IPs': 'Mostra os endereços locais e orienta a conferência do IP da VM.',
+    'VMs ligadas no VirtualBox': 'Lista as VMs que estão em execução neste VirtualBox.',
+    'Rodar exemplo': 'Carrega e analisa a captura de rede de exemplo.',
+    'Selecionar captura…': 'Seleciona o arquivo de captura de rede.',
+    'Ler metadados do correio': 'Mostra os protocolos de correio e os metadados TLS visíveis na captura.',
+    'Exemplo de correio e TLS': 'Mostra como interpretar metadados de correio e TLS.',
+    'Modos AES e exemplos': 'Abre o painel para identificar e testar modos AES.',
+    'Exemplo de IV numérico': 'Preenche o exemplo AES com um vetor de inicialização numérico.',
+    'Exemplo do desafio Fibonacci': 'Carrega os parâmetros AES do exercício Fibonacci.',
+    'Identificar formato do hash': 'Mostra os formatos compatíveis com o valor informado.',
+    'Decifrar AES-CBC': 'Usa a chave e o IV informados para decifrar o conteúdo AES-CBC.',
+    'Script e comando': 'Mostra o script e os comandos para reproduzir a operação no terminal.',
+    'Buscar flag.txt na pasta…': 'Lista flags nos arquivos flag.txt da pasta selecionada.',
+    'Resolver XOR crazyx0r': 'Analisa o desafio XOR de exemplo.',
+    'Extrair dados da imagem': 'Procura conteúdo embutido na imagem selecionada.',
+    'Analisar binário com GDB': 'Mostra a análise local do binário no GDB.',
+    'Terminal interativo GDB': 'Abre uma sessão interativa de GDB para o binário selecionado.',
+    'Abrir instância': 'Abre a URL da instância do laboratório no navegador.',
+    'Revisar IDOR/BOLA': 'Abre a aba para comparar respostas e revisar o controle de acesso.',
+    'Links e sitemaps': 'Abre a aba que lista referências publicadas em HTML e sitemaps.',
+    'Ler links da URL': 'Consulta a URL preenchida e lista referências publicadas.',
+    'Abrir HTML ou sitemap XML…': 'Seleciona um HTML ou sitemap XML salvo para listar referências.',
+    'Exemplo de HTML': 'Carrega uma página HTML de treino e lista suas referências.',
+    'Exemplo de sitemap XML': 'Carrega um sitemap XML de treino e lista suas entradas.',
+    'Enviar consulta': 'Envia a consulta HTTP com o método, a URL e os campos preenchidos.',
+    'Exemplo HTTP local': 'Carrega um exemplo de consulta HTTP local.',
+    'Revisar duas respostas': 'Abre o painel para inserir e comparar duas respostas HTTP.',
+    'Comparar respostas salvas…': 'Seleciona duas respostas HTTP salvas e compara seu conteúdo.',
+    'Exemplo de acesso recusado': 'Abre um exemplo de comparação entre acesso permitido e recusado.',
+    'Abrir texto…': 'Carrega um arquivo de texto para extrair candidatos a hash.',
+    'Extrair hashes': 'Lista os candidatos a hash encontrados no texto.',
+    'Salvar só hashes…': 'Grava os candidatos a hash em um arquivo com um valor por linha.',
+    'Calcular e conferir': 'Calcula o hash SHA do texto e compara com o valor esperado.',
+    'Exemplo de extração e SHA': 'Preenche um exemplo para extrair hashes e conferir um digest SHA.',
+    'Abrir guia passo a passo': 'Mostra as instruções da atividade desta aba.',
+    'Exemplo de leitura de resultado': 'Mostra como interpretar um resultado de auditoria salvo.',
+    'Ler roteiro PDF…': 'Lê o roteiro em PDF e sugere ferramentas por desafio.',
+    'Exemplo de enunciado com arquivo': 'Preenche um enunciado de prática que usa uma captura de rede.',
+    'Roteiro da prova offline': 'Abre o roteiro de estudo disponível offline no CyberPM.',
+    'Arquivo 0640: acesso esperado': 'Carrega um exemplo de arquivo com permissões 0640.',
+    'Arquivo 0666: permissão excessiva': 'Carrega um exemplo de arquivo com escrita aberta a todos.',
+    'Identidade e grupos do Kali': 'Mostra o usuário e os grupos da sessão local do Kali.',
+    'Serviços em escuta no Kali': 'Lista os serviços que estão escutando no Kali.',
+    'Conferir permissões': 'Analisa o proprietário, o grupo e as permissões do caminho preenchido.',
+    'Salvar ficha…': 'Grava a ficha da revisão de permissões em arquivo.',
+    'Conferir instalações': 'Mostra quais programas e listas de apoio estão disponíveis localmente.',
+    'Exemplo de conferência': 'Explica como ler o relatório de programas encontrados e ausentes.',
 }
 
 
@@ -342,6 +393,11 @@ class HoverTip:
             self.popup = None
 
 
+def with_tip(widget, text):
+    HoverTip(widget, text)
+    return widget
+
+
 def show_document(parent, title, description, text):
     dialog = tk.Toplevel(parent)
     dialog.title(title)
@@ -365,8 +421,8 @@ def show_document(parent, title, description, text):
 
     bar = ttk.Frame(frame)
     bar.pack(fill='x', pady=(8,0))
-    ttk.Button(bar, text='Copiar texto', style='CtfRun.TButton', command=copy).pack(side='left')
-    ttk.Button(bar, text='Fechar', style='CtfInfo.TButton', command=dialog.destroy).pack(side='left', padx=8)
+    with_tip(ttk.Button(bar, text='Copiar texto', style='CtfRun.TButton', command=copy), 'Copia o texto desta janela para a área de transferência.').pack(side='left')
+    with_tip(ttk.Button(bar, text='Fechar', style='CtfInfo.TButton', command=dialog.destroy), 'Fecha esta janela de consulta.').pack(side='left', padx=8)
     ttk.Label(bar, textvariable=status).pack(side='left')
     return dialog
 
