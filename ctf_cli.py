@@ -1,6 +1,7 @@
 """Terminal entry points for CTF evidence and DeepSeek conversations."""
 import argparse
 from collections import deque
+import os
 from pathlib import Path
 import re
 import sys
@@ -33,6 +34,13 @@ def read_text(path):
     if len(text) > CHAT_LIMIT:
         raise ValueError(f'Selecione um trecho de até {CHAT_LIMIT} caracteres.')
     return text
+
+
+def print_vm_status(message, color, *, stream):
+    if stream.isatty() and not os.environ.get('NO_COLOR') and os.environ.get('TERM') != 'dumb':
+        heading, newline, details = message.partition('\n')
+        message = f'\x1b[{color}m{heading}\x1b[0m{newline}{details}'
+    print(message, file=stream, flush=True)
 
 
 def read_attachment(value):
@@ -117,11 +125,13 @@ def chat(key, openrouter, args):
                 evidence = None
 
 
-def main():
+def main(argv=None, *, vm_alias=None):
     parser = argparse.ArgumentParser(prog='cyberpm ctf')
     commands = parser.add_subparsers(dest='command', required=True)
-    vm = commands.add_parser('vm', help='busca flags literais em uma pasta ou imagem de disco')
-    vm.add_argument('origem', type=Path)
+    vm = commands.add_parser('vm', prog=f'cyberpm {vm_alias}' if vm_alias else 'cyberpm ctf vm',
+                             help='busca flags literais em uma pasta ou imagem de disco')
+    vm.add_argument('origem', nargs='?' if vm_alias else None, type=Path,
+                    help='pasta ou imagem de disco a inspecionar')
     vm.add_argument('--prefixo', action='append', default=[], metavar='NOME',
                     help="procura NOME{…}; repita para vários prefixos ou passe '*' para procurar qualquer prefixo")
     vm.add_argument('--diretorio', default='/', metavar='/CAMINHO',
@@ -131,15 +141,46 @@ def main():
                           help='TXT para conferir flags ou anexar junto com --pergunta')
     deepseek.add_argument('--pergunta', help='faz uma pergunta única com resposta em tempo real')
     deepseek.add_argument('--modelo', help='ID de modelo aceito pelo provedor configurado')
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     try:
         if args.command == 'vm':
+            if args.origem is None:
+                if not sys.stdin.isatty():
+                    vm.error('informe o caminho da pasta ou imagem de disco')
+                try:
+                    origem = input('Caminho da pasta ou imagem de disco (Enter para cancelar) > ').strip()
+                except EOFError:
+                    print()
+                    return 0
+                if not origem:
+                    return 0
+                if len(origem) >= 2 and origem[0] == origem[-1] and origem[0] in ('"', "'"):
+                    origem = origem[1:-1]
+                if not origem:
+                    return 0
+                args.origem = Path(origem)
+
+            if vm_alias and not args.prefixo and sys.stdin.isatty():
+                try:
+                    formato = input(
+                        'Prefixo da flag (ex.: CTF,HTB | * para todos | Enter para formatos comuns) > '
+                    ).strip()
+                except EOFError:
+                    print()
+                    return 0
+                if formato:
+                    args.prefixo = [prefixo.strip() for prefixo in formato.split(',')]
+
             def progress(status):
-                print(status, file=sys.stderr, flush=True)
+                print_vm_status(status, '36', stream=sys.stderr)
 
             print(vm_flag_report(args.origem, prefixes=args.prefixo, guest_directory=args.diretorio,
-                                 progress=progress if sys.stderr.isatty() else None,
-                                 on_finding=lambda finding: print(finding, flush=True)))
+                                 progress=progress if vm_alias or sys.stderr.isatty() else None,
+                                 kali_commands=True,
+                                 on_finding=lambda finding: print_vm_status(
+                                     finding, '1;32' if finding.startswith('Candidata a flag · ') else '33',
+                                     stream=sys.stdout),
+                                 on_hint=lambda hint: print_vm_status(hint, '33', stream=sys.stdout)))
             return 0
         key, openrouter = resolve_ctf_api_key()
         if not key:

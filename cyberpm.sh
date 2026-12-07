@@ -51,6 +51,10 @@ HDRS=()
 
 R=$'\033[0m'; B=$'\033[1m'; RD=$'\033[31m'; GR=$'\033[32m'; YL=$'\033[33m'
 BL=$'\033[34m'; CY=$'\033[36m'
+if [[ "${CYBERPM_CLI_OUTPUT:-}" == 1 ]] &&
+   [[ ! -t 1 || -n "${NO_COLOR:-}" || "${TERM:-}" == dumb ]]; then
+  R=''; B=''; RD=''; GR=''; YL=''; BL=''; CY=''
+fi
 
 PHASE_TOOLS=('' 'whois, RDAP, dig, subfinder, assetfinder, curl (crt.sh)' 'nmap, naabu' 'whatweb, wafw00f, httpx, wpscan, curl' 'gau, waybackurls, katana, waymore, ffuf, curl' 'curl, parser HTML' 'js_downloader.py, Retire.js, análise local' 'curl, api_probe.py (GET/OPTIONS)' 'grep, Arjun, ParamSpider' 'curl' 'dig' 'análise local de logins' 'curl' 'curl (OPTIONS)' 'curl, testssl.sh' 'nuclei' 'vulnx, inventário local de CVEs' 'sqlmap' 'análise local' 'dalfox' 'curl' 'OWASP ZAP' 'curl' 'análise local' 'análise local' 'análise local' 'curl' 'análise local de dados sensíveis' 'análise local' 'Cyberpm / manual')
 
@@ -106,10 +110,10 @@ hdr(){
     info "O que a fase faz: ${PHASE_PURPOSES[$phase_number]}"
   fi
 }
-info(){ [[ "$VERBOSE" == 1 ]] && printf '%s[·]%s %s\n' "$BL" "$R" "$*"; }
-ok(){ printf '%s[✓]%s %s\n' "$GR" "$R" "$*"; }
-warn(){ printf '%s[!]%s %s\n' "$YL" "$R" "$*"; }
-erro(){ printf '%s[x]%s %s\n' "$RD" "$R" "$*"; }
+info(){ [[ "$VERBOSE" == 1 ]] && printf '%s[·] %s%s\n' "$CY" "$*" "$R"; }
+ok(){ printf '%s[✓] %s%s\n' "$GR" "$*" "$R"; }
+warn(){ printf '%s[!] %s%s\n' "$YL" "$*" "$R"; }
+erro(){ printf '%s[x] %s%s\n' "$RD" "$*" "$R"; }
 have(){ command -v "$1" >/dev/null 2>&1; }
 tls_command(){
   command -v testssl.sh || command -v testssl

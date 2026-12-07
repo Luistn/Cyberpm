@@ -4,6 +4,7 @@ from dataclasses import dataclass, field
 import os
 from pathlib import Path, PurePosixPath
 import re
+from shlex import join
 import shutil
 import subprocess
 import tarfile
@@ -22,12 +23,14 @@ MAX_TEXT_LINE = 4096
 MAX_GUIDE_LINES = 8
 GUIDE_HEADING = re.compile(
     r'\b(?:(?:como|para) (?:achar|encontrar|obter|localizar) (?:a )?flag'
+    r'|como (?:resolver (?:a vm|o desafio)|acessar a vm)'
     r'|how to (?:find|get|locate) (?:the )?flag|flag walkthrough'
     r'|(?:passo a passo|instruções|instructions|steps|roteiro)\b.{0,60}\bflag)\b',
     re.IGNORECASE,
 )
-GUIDE_FILE = re.compile(r'(?:flag|desafio|challenge|ctf)', re.IGNORECASE)
-GUIDE_SECTION = re.compile(r'\b(?:passo a passo|instruções|instructions|steps|roteiro)\b', re.IGNORECASE)
+GUIDE_FILE = re.compile(r'(?:flag|desafio|challenge|ctf|walkthrough|write[-_ ]?up)', re.IGNORECASE)
+GUIDE_SECTION = re.compile(r'\b(?:passo a passo|instruções|instructions|steps|roteiro|walkthrough)\b',
+                           re.IGNORECASE)
 
 
 def flag_format(prefixes):
@@ -61,6 +64,7 @@ class ScanStats:
     progress: Callable[[str], None] | None = None
     on_finding: Callable[[str], None] | None = None
     on_hint: Callable[[str], None] | None = None
+    kali_commands: bool = False
     hash_hints: list[str] = field(default_factory=list)
     guide_hints: list[str] = field(default_factory=list)
     pattern: re.Pattern[bytes] = FLAG_BYTES
@@ -144,8 +148,7 @@ class ScanStats:
                 self.on_hint(message)
 
 
-def scan_text_lines(lines, label, stats, guide):
-    guide_file = GUIDE_FILE.search(PurePosixPath(label).name)
+def scan_text_lines(lines, label, stats, guide, guide_file):
     for raw in lines:
         if len(stats.hash_hints) >= MAX_HINTS and len(stats.guide_hints) >= MAX_HINTS:
             break
@@ -172,16 +175,17 @@ def scan_text_lines(lines, label, stats, guide):
 def record_guide(label, stats, guide):
     if guide:
         excerpt = '\n'.join(f'  {line}' for line in guide)
-        stats.record_hint(stats.guide_hints, f'Possível roteiro para encontrar a flag · {label}\n{excerpt}')
+        stats.record_hint(stats.guide_hints, f'Possível roteiro encontrado no arquivo · {label}\n{excerpt}')
         guide.clear()
 
 
-def scan_stream(stream, label, stop, stats):
+def scan_stream(stream, label, stop, stats, *, path, disk=None):
     seen = set()
     tail = b''
     offset = 0
     text_tail = b''
     guide = []
+    guide_file = GUIDE_FILE.search(PurePosixPath(path).name)
     while True:
         check_stop(stop, stats.resume_gate)
         block = stream.read(256 * 1024)
@@ -199,7 +203,7 @@ def scan_stream(stream, label, stop, stats):
                 text_tail = lines.pop()
                 if len(text_tail) > MAX_TEXT_LINE:
                     text_tail = None
-            scan_text_lines(lines, label, stats, guide)
+            scan_text_lines(lines, label, stats, guide, guide_file)
         data = tail + block
         lowered = data.lower()
         if any(marker in lowered for marker in stats.markers):
@@ -212,12 +216,24 @@ def scan_stream(stream, label, stop, stats):
                     check_stop(stop, stats.resume_gate)
                     seen.add(flag)
                     position = offset - len(tail) + match.start()
-                    yield (f'{label} · {flag} · byte {position}. '
-                           'Para conferir, abra esse arquivo e procure literalmente a flag exibida.')
+                    finding = f'{label} · {flag} · byte {position}.'
+                    if stats.kali_commands:
+                        grep = ['grep', '-aobF', '--', flag]
+                        if disk is None:
+                            finding += '\nConfira a flag e sua posição em bytes no arquivo:\n'
+                            finding += join([*grep, str(path)])
+                        else:
+                            read = ['guestfish', '--ro', f'--format={DISK_FORMATS[disk.suffix.lower()]}',
+                                    '-a', str(disk), '-i', 'download', str(path), '-']
+                            finding += '\nLeia o arquivo interno em modo somente leitura e confira a flag:\n'
+                            finding += f'LIBGUESTFS_BACKEND=direct {join(read)} | {join(grep)}'
+                    else:
+                        finding += ' Para conferir, abra esse arquivo e procure literalmente a flag exibida.'
+                    yield finding
         tail = data[-1024:]
         offset += len(block)
     if text_tail:
-        scan_text_lines((text_tail,), label, stats, guide)
+        scan_text_lines((text_tail,), label, stats, guide, guide_file)
     record_guide(label, stats, guide)
     stats.files += 1
 
@@ -242,10 +258,10 @@ def scan_disk(path, label, stop, stats, guest_directory):
         args = [stdbuf, '-oL', guestfish, '--ro', f'--format={DISK_FORMATS[path.suffix.lower()]}',
                 '-a', str(path), '-i', 'find0', guest_directory, str(listing), ':',
                 'du', guest_directory, ':', 'tar-out', guest_directory, '-']
-        yield from scan_disk_archive(args, listing, label, stop, stats, guest_directory)
+        yield from scan_disk_archive(args, listing, label, stop, stats, guest_directory, disk=path)
 
 
-def scan_disk_archive(args, listing, label, stop, stats, guest_directory):
+def scan_disk_archive(args, listing, label, stop, stats, guest_directory, *, disk):
     with tempfile.TemporaryFile() as errors, subprocess.Popen(
         args, stdout=subprocess.PIPE, stderr=errors, stdin=subprocess.DEVNULL,
         env={**os.environ, 'LIBGUESTFS_BACKEND': 'direct'},
@@ -280,7 +296,7 @@ def scan_disk_archive(args, listing, label, stop, stats, guest_directory):
                         member_label = f'{label} / {guest_path!r}'
                         stats.record_path(member.name, member_label)
                         with archive.extractfile(member) as stream:
-                            yield from scan_stream(stream, member_label, stop, stats)
+                            yield from scan_stream(stream, member_label, stop, stats, path=guest_path, disk=disk)
             while True:
                 check_stop(stop, stats.resume_gate)
                 if not process.stdout.read(256 * 1024):
@@ -314,7 +330,7 @@ def record_matches(matches, results, stats):
 
 def vm_flag_report(source, stop=None, *, progress=None, prefixes=(), guest_directory='/',
                    on_finding=None, on_percent=None, resume_gate=None, prepare_disk=None,
-                   on_location=None, on_hint=None):
+                   on_location=None, on_hint=None, kali_commands=False):
     root = Path(source).expanduser().resolve(strict=True)
     results = []
     errors = []
@@ -322,7 +338,7 @@ def vm_flag_report(source, stop=None, *, progress=None, prefixes=(), guest_direc
     pattern, markers = flag_format(prefixes)
     stats = ScanStats(progress=progress, on_finding=on_finding, pattern=pattern, markers=markers,
                       on_percent=on_percent, resume_gate=resume_gate, on_location=on_location,
-                      on_hint=on_hint)
+                      on_hint=on_hint, kali_commands=kali_commands)
     directory = PurePosixPath(guest_directory)
     if not directory.is_absolute() or '..' in directory.parts or '\x00' in guest_directory:
         raise ValueError('Informe um caminho interno absoluto, por exemplo /home ou /var/www.')
@@ -386,7 +402,7 @@ def vm_flag_report(source, stop=None, *, progress=None, prefixes=(), guest_direc
                 stats.show_location(path.parent, path.name)
                 stats.record_path(path.name, label)
                 with path.open('rb') as stream:
-                    record_matches(scan_stream(stream, label, stop, stats), results, stats)
+                    record_matches(scan_stream(stream, label, stop, stats, path=path), results, stats)
                     stats.record_entry()
         except InterruptedError:
             raise
