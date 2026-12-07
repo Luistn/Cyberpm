@@ -31,7 +31,7 @@ def normalize_username(username):
     return username
 
 
-def run_process(args, stop, events, tool='Sherlock'):
+def run_process(args, stop, events, tool='Sherlock', *, done_event='done'):
     proc = None
     returncode = None
     try:
@@ -62,10 +62,10 @@ def run_process(args, stop, events, tool='Sherlock'):
         reader.join(timeout=2)
         if stop.is_set():
             events.put(('log', '\nExecução interrompida pelo usuário.\n'))
-        events.put(('done', returncode))
+        events.put((done_event, returncode))
     except (OSError, ValueError) as exc:
         events.put(('log', f'Falha ao executar {tool}: {exc}\n'))
-        events.put(('done', None))
+        events.put((done_event, None))
     finally:
         if proc is not None:
             if proc.poll() is None:

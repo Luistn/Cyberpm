@@ -1,4 +1,4 @@
-"""Read-only search for literal flags in VM files and disk images."""
+"""Read-only search for flags and clues in VM files and disk images."""
 from collections.abc import Callable
 from dataclasses import dataclass, field
 import os
@@ -10,13 +10,24 @@ import tarfile
 import tempfile
 from threading import Event
 
-from ctf_tools import FLAG_PATTERN
+from ctf_tools import FLAG_PATTERN, HASH_CANDIDATE
 
+DISK_TOOLS = {'guestfish': 'guestfish', 'stdbuf': 'coreutils'}
 DISK_FORMATS = {'.vdi': 'vdi', '.vmdk': 'vmdk', '.qcow2': 'qcow2', '.img': 'raw', '.raw': 'raw'}
 FLAG_BYTES = re.compile(FLAG_PATTERN.pattern.encode('ascii'), FLAG_PATTERN.flags & ~re.UNICODE)
 FLAG_MARKERS = (b'pmerj{', b'pmrj{', b'ctf{', b'casco{', b'casco[', b'htb{', b'flag{')
 PROGRESS_INTERVAL = 64 * 1024 ** 2
 MAX_HINTS = 20
+MAX_TEXT_LINE = 4096
+MAX_GUIDE_LINES = 8
+GUIDE_HEADING = re.compile(
+    r'\b(?:(?:como|para) (?:achar|encontrar|obter|localizar) (?:a )?flag'
+    r'|how to (?:find|get|locate) (?:the )?flag|flag walkthrough'
+    r'|(?:passo a passo|instruções|instructions|steps|roteiro)\b.{0,60}\bflag)\b',
+    re.IGNORECASE,
+)
+GUIDE_FILE = re.compile(r'(?:flag|desafio|challenge|ctf)', re.IGNORECASE)
+GUIDE_SECTION = re.compile(r'\b(?:passo a passo|instruções|instructions|steps|roteiro)\b', re.IGNORECASE)
 
 
 def flag_format(prefixes):
@@ -49,11 +60,15 @@ class ScanStats:
     challenge_path_count: int = 0
     progress: Callable[[str], None] | None = None
     on_finding: Callable[[str], None] | None = None
+    on_hint: Callable[[str], None] | None = None
+    hash_hints: list[str] = field(default_factory=list)
+    guide_hints: list[str] = field(default_factory=list)
     pattern: re.Pattern[bytes] = FLAG_BYTES
     markers: tuple[bytes, ...] = FLAG_MARKERS
 
-    on_percent: Callable[[float], None] | None = None
+    on_percent: Callable[[float | None], None] | None = None
     resume_gate: Event | None = None
+    on_location: Callable[[str], None] | None = None
 
     def begin_progress(self, entries, size, *, disk=False):
         self.progress_start_bytes = self.bytes_read
@@ -62,6 +77,16 @@ class ScanStats:
         self.expected_bytes = size
         self.disk_estimate = disk
         self.report_progress()
+
+    def show_location(self, directory, filename=None, *, phase='Analisando', disk=None):
+        if not self.on_location:
+            return
+        location = f'{phase} · Pasta: {str(directory)!r}'
+        if filename is not None:
+            location += f' · Arquivo: {filename!r}'
+        if disk is not None:
+            location += f' · Disco: {disk}'
+        self.on_location(location)
 
     def report_progress(self, *, complete=False):
         if not self.progress and not self.on_percent:
@@ -112,11 +137,51 @@ class ScanStats:
             if self.on_finding:
                 self.on_finding(f'{description} · {label}')
 
+    def record_hint(self, hints, message):
+        if len(hints) < MAX_HINTS and message not in hints:
+            hints.append(message)
+            if self.on_hint:
+                self.on_hint(message)
+
+
+def scan_text_lines(lines, label, stats, guide):
+    guide_file = GUIDE_FILE.search(PurePosixPath(label).name)
+    for raw in lines:
+        if len(stats.hash_hints) >= MAX_HINTS and len(stats.guide_hints) >= MAX_HINTS:
+            break
+        if not raw or len(raw) > MAX_TEXT_LINE:
+            continue
+        line = raw.decode('utf-8', errors='replace').strip().expandtabs(4)
+        if not line.isprintable() or '\ufffd' in line:
+            continue
+        if len(stats.hash_hints) < MAX_HINTS:
+            for match in HASH_CANDIDATE.finditer(line):
+                stats.record_hint(stats.hash_hints, f'Possível hash · {label} · {match.group()}')
+                if len(stats.hash_hints) >= MAX_HINTS:
+                    break
+        if guide:
+            guide.append(line[:300])
+            if len(guide) == MAX_GUIDE_LINES:
+                record_guide(label, stats, guide)
+        elif len(stats.guide_hints) < MAX_HINTS and (
+            GUIDE_HEADING.search(line) or (guide_file and GUIDE_SECTION.search(line))
+        ):
+            guide.append(line[:300])
+
+
+def record_guide(label, stats, guide):
+    if guide:
+        excerpt = '\n'.join(f'  {line}' for line in guide)
+        stats.record_hint(stats.guide_hints, f'Possível roteiro para encontrar a flag · {label}\n{excerpt}')
+        guide.clear()
+
 
 def scan_stream(stream, label, stop, stats):
     seen = set()
     tail = b''
     offset = 0
+    text_tail = b''
+    guide = []
     while True:
         check_stop(stop, stats.resume_gate)
         block = stream.read(256 * 1024)
@@ -124,6 +189,17 @@ def scan_stream(stream, label, stop, stats):
             break
         check_stop(stop, stats.resume_gate)
         stats.record_bytes(len(block))
+        if len(stats.hash_hints) < MAX_HINTS or len(stats.guide_hints) < MAX_HINTS:
+            lines = block.split(b'\n')
+            if text_tail is not None:
+                lines[0] = text_tail + lines[0]
+            else:
+                lines.pop(0)
+            if lines:
+                text_tail = lines.pop()
+                if len(text_tail) > MAX_TEXT_LINE:
+                    text_tail = None
+            scan_text_lines(lines, label, stats, guide)
         data = tail + block
         lowered = data.lower()
         if any(marker in lowered for marker in stats.markers):
@@ -140,6 +216,9 @@ def scan_stream(stream, label, stop, stats):
                            'Para conferir, abra esse arquivo e procure literalmente a flag exibida.')
         tail = data[-1024:]
         offset += len(block)
+    if text_tail:
+        scan_text_lines((text_tail,), label, stats, guide)
+    record_guide(label, stats, guide)
     stats.files += 1
 
 
@@ -192,8 +271,12 @@ def scan_disk_archive(args, listing, label, stop, stats, guest_directory):
                     check_stop(stop, stats.resume_gate)
                     if member.name not in ('.', './'):
                         stats.record_entry()
-                    if member.isfile():
-                        guest_path = str(PurePosixPath(guest_directory, member.name.lstrip('/')))
+                    guest_path = PurePosixPath(guest_directory, member.name.lstrip('/'))
+                    if member.isdir():
+                        stats.show_location(guest_path, disk=label)
+                    elif member.isfile():
+                        stats.show_location(guest_path.parent, guest_path.name, disk=label)
+                        guest_path = str(guest_path)
                         member_label = f'{label} / {guest_path!r}'
                         stats.record_path(member.name, member_label)
                         with archive.extractfile(member) as stream:
@@ -230,14 +313,16 @@ def record_matches(matches, results, stats):
 
 
 def vm_flag_report(source, stop=None, *, progress=None, prefixes=(), guest_directory='/',
-                   on_finding=None, on_percent=None, resume_gate=None):
+                   on_finding=None, on_percent=None, resume_gate=None, prepare_disk=None,
+                   on_location=None, on_hint=None):
     root = Path(source).expanduser().resolve(strict=True)
     results = []
     errors = []
     prefixes = tuple(dict.fromkeys(prefixes))
     pattern, markers = flag_format(prefixes)
     stats = ScanStats(progress=progress, on_finding=on_finding, pattern=pattern, markers=markers,
-                      on_percent=on_percent, resume_gate=resume_gate)
+                      on_percent=on_percent, resume_gate=resume_gate, on_location=on_location,
+                      on_hint=on_hint)
     directory = PurePosixPath(guest_directory)
     if not directory.is_absolute() or '..' in directory.parts or '\x00' in guest_directory:
         raise ValueError('Informe um caminho interno absoluto, por exemplo /home ou /var/www.')
@@ -248,11 +333,15 @@ def vm_flag_report(source, stop=None, *, progress=None, prefixes=(), guest_direc
             raise ValueError('Use o caminho interno ao selecionar um arquivo de disco.')
         if progress:
             progress('Inventariando arquivos e tamanhos da pasta…')
+        stats.show_location(root, phase='Inventariando')
         candidates = []
         loose_files = loose_bytes = 0
         for parent, _, files in os.walk(root, onerror=lambda exc: errors.append(str(exc))):
+            check_stop(stop, stats.resume_gate)
+            stats.show_location(parent, phase='Inventariando')
             for name in sorted(files):
                 check_stop(stop, stats.resume_gate)
+                stats.show_location(parent, name, phase='Inventariando')
                 path = Path(parent) / name
                 try:
                     if path.is_symlink() or not path.is_file():
@@ -280,11 +369,21 @@ def vm_flag_report(source, stop=None, *, progress=None, prefixes=(), guest_direc
                 if is_directory and not stats.disk_estimate and stats.expected_entries == loose_files and loose_files:
                     stats.report_progress(complete=not errors)
                 stats.expected_entries = stats.expected_bytes = None
+                if on_percent:
+                    on_percent(None)
                 if progress:
                     progress(f'Abrindo e inventariando o disco em modo somente leitura · {label}')
+                stats.show_location(path.parent, path.name,
+                                    phase=f'Abrindo disco em modo somente leitura · Pasta interna: {guest_directory!r}')
+                if prepare_disk is not None:
+                    prepare = prepare_disk
+                    prepare_disk = None
+                    prepare()
+                    check_stop(stop, stats.resume_gate)
                 matches = scan_disk(path, label, stop, stats, guest_directory)
                 record_matches(matches, results, stats)
             else:
+                stats.show_location(path.parent, path.name)
                 stats.record_path(path.name, label)
                 with path.open('rb') as stream:
                     record_matches(scan_stream(stream, label, stop, stats), results, stats)
@@ -297,7 +396,7 @@ def vm_flag_report(source, stop=None, *, progress=None, prefixes=(), guest_direc
     if is_directory and not stats.disk_estimate and stats.expected_entries is not None:
         stats.report_progress(complete=not errors)
     report = [
-        'Busca offline por flags literais',
+        'Busca offline por flags e pistas',
         f'Origem: {str(root)!r}',
         f'Diretório interno: {guest_directory!r}' if not is_directory else 'Origem examinada recursivamente.',
         'Formato: ' + ('qualquer prefixo em NOME{…}' if prefixes == ('*',) else
@@ -328,6 +427,12 @@ def vm_flag_report(source, stop=None, *, progress=None, prefixes=(), guest_direc
         report.extend(['', f'Possíveis arquivos de desafio ({stats.challenge_path_count}, até {MAX_HINTS} exibidos)'])
         if not on_finding:
             report.extend(stats.challenge_paths)
+    for heading, hints in (('Possíveis hashes', stats.hash_hints),
+                           ('Possíveis roteiros', stats.guide_hints)):
+        if hints:
+            report.extend(['', f'{heading} · {len(hints)} exibidos (limite de {MAX_HINTS})'])
+            if not on_hint:
+                report.extend(hints)
     if errors:
         report.extend(['', 'Leitura incompleta', *errors])
     return '\n'.join(report)

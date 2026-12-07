@@ -75,6 +75,55 @@ class AdditionalWindowTests(unittest.TestCase):
         self.assertFalse(self.window.busy)
         self.assertIn('CTF{eco_http}',self.window.output.get('1.0','end'))
 
+    def test_vm_folder_shows_progress_without_installing_disk_tools(self):
+        with tempfile.TemporaryDirectory() as directory:
+            (Path(directory) / 'flag.txt').write_text('CTF{pasta_teste}')
+            with patch('ctf_window.messagebox.askyesnocancel', return_value=True), \
+                 patch('ctf_window.filedialog.askdirectory', return_value=directory), \
+                 patch('ctf_window.simpledialog.askstring', return_value=''), \
+                 patch('ctf_window.package_install_command') as approval:
+                self.window.choose_vm()
+                self.assertEqual(self.window.vm_progress.winfo_manager(), 'pack')
+                self.wait_for_vm()
+            approval.assert_not_called()
+            self.assertIn('CTF{pasta_teste}', self.window.output.get('1.0', 'end'))
+
+    def test_vm_folder_with_disk_installs_tools_and_continues(self):
+        with tempfile.TemporaryDirectory() as directory:
+            (Path(directory) / 'test.raw').touch()
+            for code in (0, 1):
+                with self.subTest(code=code):
+                    available = set()
+
+                    def which(tool):
+                        return f'/fixture/{tool}' if tool in available else None
+
+                    def install(args, stop, events, tool, *, done_event):
+                        if code == 0:
+                            available.update(('guestfish', 'stdbuf'))
+                        events.put((done_event, code))
+
+                    with patch('ctf_window.messagebox.askyesnocancel', return_value=True), \
+                         patch('ctf_window.filedialog.askdirectory', return_value=directory), \
+                         patch('ctf_window.simpledialog.askstring', return_value=''), \
+                         patch('ctf_window.shutil.which', side_effect=which), \
+                         patch('ctf_window.package_install_command', return_value=['fixture']) as approval, \
+                         patch('ctf_window.run_process', side_effect=install), \
+                         patch('ctf_vm.scan_disk', return_value=iter(['CTF{disco_teste}'])) as scan:
+                        self.window.choose_vm()
+                        self.wait_for_vm()
+                    approval.assert_called_once_with(self.window, 'guestfish, stdbuf', 'guestfish', 'coreutils')
+                    self.assertEqual(scan.called, code == 0)
+                    self.assertIn('CTF{disco_teste}' if code == 0 else 'Ferramentas necessárias',
+                                  self.window.output.get('1.0', 'end'))
+
+    def wait_for_vm(self):
+        deadline = time.monotonic() + 3
+        while self.window.busy and time.monotonic() < deadline:
+            self.root.update()
+            time.sleep(0.02)
+        self.assertFalse(self.window.busy)
+
     def test_url_preparation_does_not_send_request(self):
         self.window.url.set('http://localhost/xss?q=teste')
         self.window.parameter.set('q')

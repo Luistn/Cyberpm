@@ -15,7 +15,9 @@
 
 ![Arte ASCII da abertura do Cyberpm](docs/images/startup-ascii.png)
 
-*Prévia da arte ASCII usada na abertura. O tamanho se adapta à janela; a aparência das fontes pode variar conforme o ambiente.*
+![Painel principal do Cyberpm no Kali Linux](docs/images/interface-real.png)
+
+*Painel principal com a barra lateral aberta pelo botão ☰. [Veja como as imagens foram capturadas.](docs/CAPTURAS.md)*
 
 ## Para que serve?
 
@@ -104,7 +106,9 @@ Na interface, informe **um alvo autorizado**, escolha o modo e as fases desejada
 
 ## Painel CTF
 
-Na barra lateral, clique em **CTF** para abrir uma bancada independente da varredura web. Use **Estudos do CTF** para acessar os exercícios e a análise de evidências locais.
+Abra o menu ☰ e clique em **CTF** para abrir a bancada. **Mostrar atalhos** exibe as opções de importação e inspeção. **Mostrar painel de ferramentas** exibe as abas de análise. **Nova tarefa…** abre outra janela com controles e resultados próprios. Use **Estudos do CTF** para acessar os exercícios.
+
+![Painel CTF com atalhos e ferramentas abertos](docs/images/ctf-real.png)
 
 - **Capturas** abre PCAP/PCAPNG com TShark, extrai consultas DNS, aplica filtro de exibição e reconstrói uma conversa TCP pelo índice. Há um botão para abrir o arquivo no Wireshark.
 - **Codificação** converte Base64 e hexadecimal em texto e aplica XOR com chave hexadecimal de um byte. Essas operações funcionam sem programas externos.
@@ -125,6 +129,7 @@ para aplicar filtros de ARP, DHCP, DNS, HTTP, TCP e correio a capturas locais.
 Para desafios fornecidos apenas por URL ou VM, importe uma evidência salva,
 como captura PCAP, log ou resposta HTTP.
 
+**Inspecionar VM…** lê pastas e imagens de disco em modo somente leitura. A janela mostra o caminho em análise, o andamento e os resultados conforme aparecem. O relatório distingue candidatas a flag de possíveis hashes e roteiros encontrados nos arquivos.
 
 Use **Opções de importação…** para selecionar uma evidência individual, um ZIP ou uma pasta. Arquivos podem ser encaminhados a Capturas, Arquivos, Logs, John (hashes ou wordlist) e Hydra (wordlist). Uma URL pode ser preparada em Web e sessão para você escolher a operação.
 
@@ -230,8 +235,8 @@ A integração é opcional. O tutorial completo está em **[docs/TELEGRAM.md](do
 2. Escolha o nome e o nome de usuário do bot (terminado em `bot`). Guarde o **token** fornecido; ele é secreto.
 3. Abra a conversa com seu novo bot e envie `/start`.
 4. Para localizar o **Chat ID**, consulte `https://api.telegram.org/botSEU_TOKEN/getUpdates` em seu navegador, substituindo `SEU_TOKEN` apenas localmente. Procure `message.chat.id`. Se `result` estiver vazio, envie uma mensagem ao bot e consulte novamente.
-5. Abra `cyberpm open`. Na área **Telegram**, informe **Token** e **Chat ID**, habilite **Enviar notificações**, salve e utilize o teste de envio, se disponível.
-6. Ao concluir ou interromper uma análise, o sistema tenta enviar o relatório HTML ao chat configurado. Isso depende da conexão e das permissões do bot.
+5. Abra `cyberpm open` e selecione **Telegram** pelo menu ☰. Informe **Token** e **Chat ID**, habilite **Enviar notificações**, salve e use **Testar**. O botão **Mostrar dados** alterna a visibilidade dos dois campos.
+6. Ao concluir ou interromper uma análise web, o sistema tenta enviar o relatório HTML ao chat configurado. Com as notificações habilitadas, a inspeção de VM no CTF também tenta enviar ao chat as candidatas a flag encontradas durante a leitura.
 
 ![Seção Telegram na interface](docs/images/telegram-real.png)
 
@@ -241,7 +246,7 @@ A integração é opcional. O tutorial completo está em **[docs/TELEGRAM.md](do
 
 As versões oficiais são publicadas em: **https://github.com/Luistn/Cyberpm/releases**.
 
-Ao abrir pelo comando `cyberpm`, o programa consulta a última release oficial. **Quando houver uma nova versão, informa, instala automaticamente e reinicia o programa. Isso requer uma instalação clonada pelo Git, na branch main, com origin oficial e sem alterações locais no código. Configurações em ~/.config/cyberpm e resultados em cyberpm-out são preservados.** Em instalações anteriores à v1.2.0, a primeira atualização ainda usa a confirmação existente: responda `s` e abra novamente.
+Use `cyberpm --atualizar` para consultar a última release oficial e aplicá-la. A instalação requer um clone Git na branch `main`, com o remoto oficial. O atualizador faz um backup local das alterações de trabalho antes de aplicar a release e preserva as configurações em `~/.config/cyberpm` e os resultados em `cyberpm-out`.
 
 Para que a verificação funcione, o arquivo `update_config.json` do projeto deve conter:
 
@@ -383,9 +388,13 @@ padrão selecionadas (3306, 5432, 1433, 27017), disponível nas evidências da f
 O comando separado permite diagnosticar serviços em portas personalizadas.
 
 
-### Teste de senhas: como preencher
+### Login pelo navegador
 
-![Teste de senhas de uma conta](docs/images/login-real.png)
+![Diálogo de login com uma conta de teste](docs/images/login-real.png)
+
+O botão **Abrir login no navegador** abre a página de autenticação do host selecionado para entrada manual.
+
+### Teste de senhas: como preencher
 
 1. Preencha o Alvo e copie a URL da requisição POST de login na aba Rede/Network do navegador.
 2. Informe uma conta de teste e até 50 senhas candidatas, uma por linha. Uma wordlist é um arquivo contendo essas senhas.

@@ -295,7 +295,6 @@ class Cyberpm:
         self.theme()
         self.main_frame=tk.Frame(self.root,bg=BG)
         self.sidebar=tk.Frame(self.main_frame,bg=PANEL,width=180)
-        self.sidebar.pack(side='left',fill='y')
         self.sidebar.pack_propagate(False)
         sidebar_menu=self.scrollcol(self.sidebar)
         tk.Label(sidebar_menu,text='AUDITORIA E GUIAS',bg=PANEL,fg=MUTED,font=(self.F,10,'bold')).pack(anchor='w',padx=12,pady=(18,10))
@@ -625,11 +624,19 @@ class Cyberpm:
         if window is None or not window.winfo_exists():
             window = self.ctf_window = CtfWindow(
                 self.root,
-                tools={'John': self.open_john, 'Hydra': self.open_hydra}
+                tools={'John': self.open_john, 'Hydra': self.open_hydra},
+                telegram_settings=self.ctf_telegram_settings,
             )
         window.deiconify()
         window.lift()
         return window
+
+    def ctf_telegram_settings(self):
+        if not self.tg_enabled.get():
+            return None
+        token = self.tg_token.get().strip()
+        chat = self.tg_chat.get().strip()
+        return (token, chat) if token and chat else None
 
     def open_ctf_assistant(self):
         window = self.open_ctf()
@@ -1070,8 +1077,22 @@ class Cyberpm:
         c=self.card(L,'TELEGRAM',BLUE)
         c.columnconfigure(0,weight=1); c.columnconfigure(1,weight=1)
         ttk.Checkbutton(c,text='Enviar notificações',variable=self.tg_enabled).grid(row=0,column=0,columnspan=3,sticky='w')
-        self.lbl(c,'Token',1); ttk.Entry(c,textvariable=self.tg_token,show='•').grid(row=2,column=0,columnspan=3,sticky='ew')
-        self.lbl(c,'Chat ID',3); ttk.Entry(c,textvariable=self.tg_chat).grid(row=4,column=0,columnspan=3,sticky='ew')
+        self.lbl(c, 'Token', 1)
+        token_entry = ttk.Entry(c, textvariable=self.tg_token, show='•')
+        token_entry.grid(row=2, column=0, columnspan=3, sticky='ew')
+        self.lbl(c, 'Chat ID', 3)
+        chat_entry = ttk.Entry(c, textvariable=self.tg_chat, show='•')
+        chat_entry.grid(row=4, column=0, columnspan=3, sticky='ew')
+
+        def toggle_credentials():
+            reveal = bool(token_entry.cget('show'))
+            mask = '' if reveal else '•'
+            token_entry.configure(show=mask)
+            chat_entry.configure(show=mask)
+            visibility_button.configure(text='◉ Ocultar dados' if reveal else '👁 Mostrar dados')
+
+        visibility_button = ttk.Button(c, text='👁 Mostrar dados', command=toggle_credentials)
+        visibility_button.grid(row=0, column=3, rowspan=5, sticky='ne', padx=(8, 0))
         r=tk.Frame(c,bg=PANEL); r.grid(row=5,column=0,columnspan=3,sticky='w',pady=(8,0))
         ttk.Button(r,text='Salvar',command=self.save_tg).pack(side='left',padx=(0,6)); ttk.Button(r,text='Testar',command=self.test_tg).pack(side='left')
 

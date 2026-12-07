@@ -1,3 +1,12 @@
+## v1.7.51
+
+- Atualizações nos módulos CTF e máquinas virtuais.
+- Atualizações na interface gráfica do CyberPM.
+- Atualizações no módulo Sherlock.
+- Alterações no sistema de instalação.
+- Atualização da documentação e das capturas de tela.
+- Atualização dos testes de ferramentas CTF.
+
 # v1.7.50
 
 - A área CTF lê pastas e discos de VM em modo somente leitura, com prefixos configuráveis, progresso e achados em tempo real.

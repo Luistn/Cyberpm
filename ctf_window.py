@@ -35,19 +35,21 @@ from ctf_help import (ACTION_TOOLS, TOOL_GUIDES,
 from ctf_examples import CAPTURE_EXERCISES, NETWORK_EXERCISES, READING_EXERCISES, CtfExamples
 from ctf_importer import ctf_lab_challenge_url, import_ctf_lab_results, is_ctf_lab_url
 from ctf_gdb_terminal import GdbTerminal
-from ctf_vm import vm_flag_report
+from ctf_vm import DISK_TOOLS, vm_flag_report
 from ctf_theme import configure_ctf_styles
 from sherlock_window import run_process
 from study_lists import open_study_lists
 from system_install import package_install_command
+from ui import telegram_client
 
 
 class CtfWindow(tk.Toplevel):
-    def __init__(self, parent, tools=None):
+    def __init__(self, parent, tools=None, *, telegram_settings=None):
         super().__init__(parent)
         configure_ctf_styles(self)
         self.examples = CtfExamples()
         self.tool_actions = tools or {}
+        self.telegram_settings = telegram_settings
         self.title('CTF · ferramentas e estudo')
         width = min(1280, self.winfo_screenwidth() - 32)
         height = min(900, self.winfo_screenheight() - 80)
@@ -56,7 +58,9 @@ class CtfWindow(tk.Toplevel):
         self.events = queue.Queue()
         self.stop_event = threading.Event()
         self.vm_resume_gate = None
+        self.vm_install_result = None
         self.vm_status = ''
+        self.vm_location = ''
         self.busy = False
         self.import_guides = {}
         self.fit_tab_job = None
@@ -64,8 +68,17 @@ class CtfWindow(tk.Toplevel):
         self.buttons = []
         self.status = tk.StringVar(value='Abra uma evidência ou escolha uma aba para praticar.')
         self.solver_result = None
-        toolbar = ttk.Frame(self)
-        toolbar.pack(fill='x', padx=10, pady=(8, 0))
+        controls = ttk.Frame(self)
+        controls.pack(fill='x', padx=10, pady=(8, 0))
+        self.toolbar_toggle = ttk.Button(controls, text='Mostrar atalhos', command=self.toggle_toolbar)
+        self.toolbar_toggle.pack(side='left')
+        self.tools_toggle = ttk.Button(controls, text='Mostrar painel de ferramentas', command=self.toggle_tools)
+        self.tools_toggle.pack(side='left', padx=(6, 0))
+        with_tip(ttk.Button(controls, text='Nova tarefa…', command=self.open_task),
+                 'Abre outra janela CTF com controles e resultados próprios.').pack(side='right')
+        self.shortcuts = ttk.Frame(self)
+        toolbar = ttk.Frame(self.shortcuts)
+        toolbar.pack(fill='x')
         self.assistant_button = ttk.Button(toolbar, text='✦', width=3, command=self.show_assistant_menu,
                                            style='CtfInfo.TButton')
         self.assistant_button.pack(side='right', anchor='n', padx=(6, 0), pady=2)
@@ -93,11 +106,11 @@ class CtfWindow(tk.Toplevel):
             with_tip(ttk.Button(sources, text=label, command=command, style='CtfNav.TButton'), source_tip).grid(
                 row=row, column=column, sticky='ew', padx=2, pady=2)
 
-        panes = ttk.Panedwindow(self, orient='horizontal')
+        panes = self.panes = ttk.Panedwindow(self, orient='horizontal')
         panes.pack(fill='both', expand=True, padx=10, pady=10)
-        left = ttk.Frame(panes, padding=(0, 0, 8, 0))
+        left = self.tools_pane = ttk.Frame(panes, padding=(0, 0, 8, 0))
+        self.tools_sash = None
         terminal = ttk.Frame(panes, padding=(8, 0, 0, 0))
-        panes.add(left, weight=1)
         panes.add(terminal, weight=2)
         canvas = tk.Canvas(left, borderwidth=0, highlightthickness=0,
                            background=ttk.Style(self).lookup('TFrame', 'background'))
@@ -122,16 +135,10 @@ class CtfWindow(tk.Toplevel):
         for sequence in ('<Button-4>', '<Button-5>', '<MouseWheel>'):
             self.bind(sequence, scroll_tools, add='+')
 
-        def initialize_split(event):
-            if event.width > 1:
-                panes.sashpos(0, int(event.width * .46))
-                panes.unbind('<Configure>', split_binding)
-
-        split_binding = panes.bind('<Configure>', initialize_split)
         tools = ttk.LabelFrame(main, text='Ferramentas do CTF', padding=8)
         tools.pack(fill='x', expand=False)
-        navigation = ttk.Frame(self)
-        navigation.pack(before=panes, fill='x', padx=10, pady=(4, 0))
+        navigation = ttk.Frame(self.shortcuts)
+        navigation.pack(fill='x', pady=(4, 0))
         navigation.columnconfigure(tuple(range(6)), weight=1, uniform='ctf-tabs')
         self.nav_buttons = {}
         self.tab_frames = {}
@@ -181,7 +188,7 @@ class CtfWindow(tk.Toplevel):
             self.tab_frames[title] = tab
         self.notebook.bind('<<NotebookTabChanged>>', self.tab_changed)
         self.notebook.bind('<<NotebookTabChanged>>', lambda event: canvas.yview_moveto(0), add='+')
-        self.select_tab('Arquivos')
+        self.select_tab('Arquivos', reveal=False)
         terminal_bar = ttk.Frame(terminal)
         terminal_bar.pack(fill='x', pady=(0, 8))
         ttk.Label(terminal_bar, text='Resultados', font=('TkDefaultFont', 11, 'bold')).pack(side='left')
@@ -191,8 +198,7 @@ class CtfWindow(tk.Toplevel):
         self.trace_button.pack(side='right', padx=6)
         ttk.Label(terminal, text='Formato da prova: PMERJ{...}').pack(anchor='w', pady=(0, 4))
         self.vm_progress = ttk.Progressbar(terminal, maximum=100)
-        self.vm_progress.pack(fill='x', pady=(0, 6))
-        self.vm_progress.pack_forget()
+        self.vm_location_label = ttk.Label(terminal, wraplength=470)
         result_actions = ttk.Frame(terminal)
         result_actions.pack(fill='x', pady=(0, 8))
         self.stop_button = with_tip(
@@ -248,6 +254,33 @@ class CtfWindow(tk.Toplevel):
         self.poll_id = self.after(50, self.poll)
         self.protocol('WM_DELETE_WINDOW', self.close)
         self.bind('<Destroy>', self.on_destroy, add='+')
+
+    def toggle_toolbar(self):
+        if self.shortcuts.winfo_manager():
+            self.shortcuts.pack_forget()
+            self.toolbar_toggle.configure(text='Mostrar atalhos')
+        else:
+            self.shortcuts.pack(before=self.panes, fill='x', padx=10, pady=(4, 0))
+            self.toolbar_toggle.configure(text='Ocultar atalhos')
+
+    def toggle_tools(self):
+        if str(self.tools_pane) in self.panes.panes():
+            self.tools_sash = self.panes.sashpos(0)
+            self.panes.forget(self.tools_pane)
+            self.tools_toggle.configure(text='Mostrar painel de ferramentas')
+        else:
+            self.panes.insert(0, self.tools_pane, weight=1)
+            position = self.tools_sash
+            if position is None:
+                position = int(self.panes.winfo_width() * .46)
+            self.panes.sashpos(0, position)
+            self.tools_toggle.configure(text='Ocultar painel de ferramentas')
+
+    def open_task(self):
+        window = CtfWindow(self.master, tools=self.tool_actions, telegram_settings=self.telegram_settings)
+        window.title('CTF · nova tarefa')
+        window.lift()
+        return window
 
     def choose_ctf_to_solve(self, *, folder=False):
         if self.busy:
@@ -327,9 +360,9 @@ class CtfWindow(tk.Toplevel):
         self.local(lambda: analyze_ctf_text(text))
 
     def show_assistant_menu(self):
+        anchor = self.assistant_button if self.shortcuts.winfo_ismapped() else self.toolbar_toggle
         try:
-            self.assistant_menu.tk_popup(self.assistant_button.winfo_rootx(),
-                                         self.assistant_button.winfo_rooty() + self.assistant_button.winfo_height())
+            self.assistant_menu.tk_popup(anchor.winfo_rootx(), anchor.winfo_rooty() + anchor.winfo_height())
         finally:
             self.assistant_menu.grab_release()
 
@@ -394,13 +427,17 @@ class CtfWindow(tk.Toplevel):
             messagebox.showerror('Terminal DeepSeek', str(exc), parent=self)
 
     def stop_tip(self):
-        if self.vm_resume_gate and self.vm_resume_gate.is_set():
+        if self.vm_install_result is None and self.vm_resume_gate and self.vm_resume_gate.is_set():
             return 'Pausa a leitura da VM para que você possa continuar depois.'
         return 'Solicita a interrupção da operação atual.'
 
     def request_stop(self):
         gate = self.vm_resume_gate
-        if gate is not None and gate.is_set():
+        if self.vm_install_result is not None:
+            self.stop_event.set()
+            self.stop_button.configure(state='disabled')
+            self.status.set('Cancelando a instalação…')
+        elif gate is not None and gate.is_set():
             gate.clear()
             self.vm_progress.stop()
             self.stop_button.configure(text='Encerrar')
@@ -458,18 +495,86 @@ class CtfWindow(tk.Toplevel):
         resume_gate.set()
         self.vm_resume_gate = resume_gate
         self.vm_status = ''
+        self.vm_location = ''
+        self.vm_location_label.configure(text='')
         self.vm_progress.configure(mode='indeterminate', value=0)
-        self.vm_progress.pack(fill='x', pady=(0, 6), before=self.output)
+        self.vm_progress.pack(fill='x', pady=(0, 6), before=self.output.frame)
+        self.vm_location_label.pack(fill='x', pady=(0, 6), before=self.output.frame)
         self.vm_progress.start(100)
 
+        settings = self.telegram_settings() if self.telegram_settings else None
+        notifications = queue.Queue() if settings else None
+        if settings:
+            threading.Thread(
+                target=self.send_vm_findings,
+                args=(notifications, settings, Path(path).name),
+                daemon=True,
+            ).start()
+
+        def report_finding(finding):
+            self.events.put(('log', finding + '\n'))
+            if notifications is not None:
+                notifications.put(finding)
+
         def inspect():
-            return vm_flag_report(path, self.stop_event, prefixes=prefixes,
-                                  guest_directory=guest_directory, resume_gate=resume_gate,
-                                  progress=lambda status: self.events.put(('status', status)),
-                                  on_percent=lambda value: self.events.put(('vm-progress', value)),
-                                  on_finding=lambda finding: self.events.put(('log', finding + '\n')))
+            try:
+                return vm_flag_report(path, self.stop_event, prefixes=prefixes,
+                                      guest_directory=guest_directory, resume_gate=resume_gate,
+                                      progress=lambda status: self.events.put(('status', status)),
+                                      on_percent=lambda value: self.events.put(('vm-progress', value)),
+                                      on_location=lambda location: setattr(self, 'vm_location', location),
+                                      prepare_disk=self.prepare_vm_disk, on_finding=report_finding,
+                                      on_hint=lambda hint: self.events.put(('log', hint + '\n')))
+            finally:
+                if notifications is not None:
+                    notifications.put(None)
 
         self.local(inspect, cancellable=True)
+
+    def send_vm_findings(self, notifications, settings, source):
+        token, chat = settings
+        heading = f'CyberPM · CTF · Inspeção de VM · {source}\n'
+        limit = telegram_client.LIMITE - len(heading)
+        for finding in iter(notifications.get, None):
+            for start in range(0, len(finding), limit):
+                ok, reason = telegram_client.enviar(token, chat, heading + finding[start:start + limit])
+                if not ok:
+                    self.events.put(('log', f'[Telegram] Falha ao enviar achado da VM ({reason}).\n'))
+
+    def prepare_vm_disk(self):
+        missing = [(tool, package) for tool, package in DISK_TOOLS.items() if not shutil.which(tool)]
+        if not missing:
+            return
+        tools, packages = zip(*missing)
+        result = queue.Queue()
+        self.events.put(('vm-install', (tools, packages, result)))
+        while not self.stop_event.is_set() or self.vm_install_result is result:
+            try:
+                code = result.get(timeout=0.1)
+            except queue.Empty:
+                continue
+            if self.stop_event.is_set():
+                break
+            if code != 0 or any(not shutil.which(tool) for tool in tools):
+                raise ValueError(f'Ferramentas necessárias para ler o disco: {", ".join(tools)}.')
+            return
+        raise InterruptedError()
+
+    def install_vm_tools(self, tools, packages, result):
+        if self.stop_event.is_set():
+            return
+        self.vm_install_result = result
+        self.stop_button.configure(state='disabled')
+        args = package_install_command(self, ', '.join(tools), *packages)
+        if not args or self.stop_event.is_set():
+            self.vm_install_result = None
+            result.put(None)
+            self.stop_button.configure(state='normal')
+            return
+        self.stop_button.configure(state='normal')
+        self.status.set(f'Instalando {", ".join(packages)}…')
+        threading.Thread(target=run_process, args=(args, self.stop_event, self.events, 'instalação da VM'),
+                         kwargs={'done_event': 'vm-install-done'}, daemon=True).start()
 
     def open_importer(self):
         from ctf_import_window import ImportCtfWindow
@@ -630,7 +735,9 @@ class CtfWindow(tk.Toplevel):
         self.run_offline_tool(lambda: ['curl', '-q', '--silent', '--show-error', '--head',
                                       '--max-time', '6', '--', url], keep_output=True)
 
-    def select_tab(self, title):
+    def select_tab(self, title, *, reveal=True):
+        if reveal and str(self.tools_pane) not in self.panes.panes():
+            self.toggle_tools()
         self.notebook.select(self.tab_frames[title])
         self.update_navigation(title)
 
@@ -2112,6 +2219,11 @@ class CtfWindow(tk.Toplevel):
 
     def poll(self):
         self.after_cancel(self.poll_id)
+        if self.vm_resume_gate is not None:
+            # Display the latest path without queueing an event for every file.
+            location = self.vm_location
+            if location != self.vm_location_label.cget('text'):
+                self.vm_location_label.configure(text=location)
         for _ in range(200):
             try:
                 kind, value = self.events.get_nowait()
@@ -2130,7 +2242,20 @@ class CtfWindow(tk.Toplevel):
                     self.vm_status = value
                 if not self.stop_event.is_set() and (self.vm_resume_gate is None or self.vm_resume_gate.is_set()):
                     self.status.set(value)
+            elif kind == 'vm-install':
+                self.install_vm_tools(*value)
+            elif kind == 'vm-install-done':
+                result = self.vm_install_result
+                self.vm_install_result = None
+                if result is not None:
+                    self.status.set(self.vm_status or 'Examinando a VM…')
+                    result.put(value)
             elif kind == 'vm-progress':
+                if value is None:
+                    self.vm_progress.configure(mode='indeterminate', value=0)
+                    if self.vm_resume_gate is not None and self.vm_resume_gate.is_set():
+                        self.vm_progress.start(100)
+                    continue
                 if str(self.vm_progress.cget('mode')) == 'indeterminate':
                     self.vm_progress.stop()
                     self.vm_progress.configure(mode='determinate')
@@ -2148,6 +2273,7 @@ class CtfWindow(tk.Toplevel):
                 self.continue_vm_button.pack_forget()
                 self.vm_progress.stop()
                 self.vm_progress.pack_forget()
+                self.vm_location_label.pack_forget()
                 for button in self.buttons:
                     button.configure(state='normal')
                 self.stop_button.configure(text='Parar', state='disabled')
@@ -2190,6 +2316,8 @@ class CtfWindow(tk.Toplevel):
             if self.fit_tab_job is not None:
                 self.after_cancel(self.fit_tab_job)
             self.stop_event.set()
+            if self.vm_install_result is not None:
+                self.vm_install_result.put(None)
             self.examples.close()
             terminal = getattr(self, 'gdb_console_window', None)
             if terminal is not None and terminal.winfo_exists():
