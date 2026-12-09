@@ -47,9 +47,42 @@ def main():
     parser.add_argument('--metrics', required=True)
     parser.add_argument('--exit-code', type=int, required=True)
     parser.add_argument('--out', required=True)
+    parser.add_argument('--headers', type=Path)
+    parser.add_argument('--target-out', type=Path)
+    parser.add_argument('--host')
+    parser.add_argument('--origin')
     args = parser.parse_args()
     result = classify(Path(args.metrics).read_text(errors='replace'), args.exit_code, args.base)
+    headers = {}
+    if args.headers and args.headers.is_file():
+        for line in args.headers.read_text(errors='replace').splitlines():
+            if line.startswith('HTTP/'):
+                headers.clear()
+            else:
+                name, separator, value = line.partition(':')
+                if separator:
+                    headers[name.lower()] = value.strip().lower()
+    challenge = result['web_available'] and headers.get('cf-mitigated') == 'challenge'
+    cloudflare = result['web_available'] and (challenge or headers.get('server') == 'cloudflare')
+    result['access_state'] = {
+        '401': 'authentication_required', '403': 'restricted', '429': 'rate_limited',
+    }.get(result['http_status'], 'unknown')
+    if challenge:
+        result['access_state'] = 'challenged'
+        result['message'] += ' Cabeçalho cf-mitigated indica desafio da Cloudflare.'
     Path(args.out).write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding='utf-8')
+    if args.target_out:
+        snapshot = {
+            'host': args.host,
+            'origin': args.origin,
+            'observed_peer_ip': result['remote_ip'] or None,
+            'http_status': result['http_status'],
+            'cdn': {'name': 'cloudflare' if cloudflare else None, 'edge': True if cloudflare else None},
+            'access_state': result['access_state'],
+        }
+        temporary = args.target_out.with_suffix('.tmp')
+        temporary.write_text(json.dumps(snapshot, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+        temporary.replace(args.target_out)
     print('[·] Conectividade: '+result['message'], flush=True)
     if result['remote_ip']:
         print('[·] IP observado nesta conexão: '+result['remote_ip'], flush=True)

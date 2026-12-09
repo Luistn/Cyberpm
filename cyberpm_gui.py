@@ -1114,6 +1114,7 @@ class Cyberpm:
         self.tree.pack(side='left',fill='both',expand=True); self.tree.bind('<Double-1>',self.open_phase_detail)
         sb=ttk.Scrollbar(c,orient='vertical',command=self.tree.yview); sb.pack(side='right',fill='y'); self.tree.configure(yscrollcommand=sb.set)
         for n,nm in PHASES: self.phase_rows[n]=self.tree.insert('','end',values=(f'{n:02d}   {nm}','Pendente','Pular'))
+        self.content_phase_row=self.tree.insert('','end',values=('30   Descoberta de conteúdo (Gobuster / Feroxbuster)','Manual','Abrir'))
         self.tree.bind('<ButtonRelease-1>',self.phase_action)
         self.tree.bind('<Motion>',self.phase_hover)
         self.tree.bind('<Leave>',self.hide_phase_tip)
@@ -1218,8 +1219,12 @@ class Cyberpm:
                  22:'curl',23:'grep',24:'grep',25:'grep',26:'curl',27:'grep',28:'grep',29:'Cyberpm / manual'}
 
     def phase_data(self,n,limit=150):
-        folder,names=self.PHASE_FILES.get(n,('',[]))
-        base=Path(self.output_dir or ROOT/'cyberpm-out')/folder
+        return self.read_phase_data(Path(self.output_dir or ROOT/'cyberpm-out'), n, limit)
+
+    @classmethod
+    def read_phase_data(cls, base, n, limit):
+        folder,names=cls.PHASE_FILES.get(n,('',[]))
+        base=base/folder
         output=[]
         for name in names:
             path=base/name
@@ -1235,6 +1240,9 @@ class Cyberpm:
             return 'break'
         selected=self.tree.selection()
         if not selected: return
+        if selected[0] == self.content_phase_row:
+            self.open_content_phase()
+            return 'break'
         vals=self.tree.item(selected[0],'values')
         if not vals: return
         try: n=int(str(vals[0]).split()[0])
@@ -1347,6 +1355,10 @@ class Cyberpm:
             tk.Checkbutton(row,text=f'{n:02d}   {nm}',variable=v,bg=BG,fg=FG,activebackground=BG,
                            selectcolor=PANEL,anchor='w',font=(self.F,9),
                            command=lambda n=n,nm=nm:show_details(n,nm)).pack(side='left',fill='x',expand=True)
+        content_row=tk.Frame(rows,bg=BG)
+        content_row.pack(fill='x',pady=1)
+        ttk.Label(content_row,text='30   Descoberta de conteúdo (Gobuster / Feroxbuster)').pack(side='left')
+        ttk.Button(content_row,text='Abrir',command=self.open_content_phase).pack(side='right')
         show_details(*PHASES[0])
         r=tk.Frame(w,bg=BG); r.pack(fill='x',pady=10,padx=14)
         ttk.Button(r,text='Essenciais',command=lambda:[v.set(n in ESSENTIAL) for n,v in vs.items()]).pack(side='left')
@@ -1450,10 +1462,19 @@ class Cyberpm:
         self.proc=process.start(args, cwd=ROOT)
         threading.Thread(target=process.read, args=(self.proc, self.events, clean), daemon=True).start(); self.root.after(1000,self.tick)
 
+    def open_content_phase(self):
+        from content_window import abrir
+
+        window=abrir(self.root)
+        window.alvo.set(self.target.get().strip())
+
     def phase_action(self,event):
         if self.tree.identify_region(event.x,event.y)!='cell' or self.tree.identify_column(event.x)!='#3':
             return
         row=self.tree.identify_row(event.y)
+        if row == self.content_phase_row:
+            self.open_content_phase()
+            return 'break'
         phase=next((n for n,item in self.phase_rows.items() if item==row),None)
         if phase is not None:
             self.skip_phase(phase)
@@ -1815,6 +1836,8 @@ class Cyberpm:
                     'O processamento terminou. Revise os achados e os diagnósticos das fases.' if code==0 else
                     'A execução terminou, com fases parciais ou não executadas. Consulte os diagnósticos e resultados preservados.' if getattr(self,'scan_finished',False) and code==1 else
                     f'O processo terminou com código {code}. Consulte o log e os resultados parciais.')
+        if not stopped and (code==0 or (code==1 and getattr(self,'scan_finished',False))):
+            detail+='\n\nPara usar o Gobuster, clique em Abrir na Fase 30 — Descoberta de conteúdo, na tabela da tela principal.'
         self.notify_finished(title,detail,warning=warning)
 
     def notify_finished(self,title,detail,warning=False):
@@ -1825,38 +1848,120 @@ class Cyberpm:
         show(title,detail+source,parent=self.root)
 
     def open_report(self, open_browser=True):
-        if not self.output_dir: return messagebox.showinfo('Relatório','Nenhuma execução disponível.')
-        base=Path(self.output_dir); base.mkdir(parents=True,exist_ok=True)
+        if not self.output_dir:
+            return messagebox.showinfo('Relatório','Nenhuma execução disponível.')
+        dest = self.write_report(
+            self.output_dir, self.target.get(), self.status.get(),
+            stop_requested=self.stop_requested,
+            interrupted_phase=getattr(self, 'interrupted_phase', None),
+            phase_codes=getattr(self, 'phase_codes', {}),
+            finished_count=len(self.finished_phases), total_phases=self.total_phases,
+            phase_messages=getattr(self, 'phase_messages', {}),
+            phase_tools=self.PHASE_TOOLS,
+        )
+        if open_browser:
+            self._launch_report(dest)
+        return dest
+
+    @classmethod
+    def write_report(cls, output_dir, target, status, *, stop_requested=False, interrupted_phase=None,
+                     phase_codes=None, finished_count=None, total_phases=None,
+                     phase_messages=None, phase_tools=None):
+        base=Path(output_dir); base.mkdir(parents=True,exist_ok=True)
+        phase_messages = phase_messages or {}
+        phase_tools = cls.PHASE_TOOLS if phase_tools is None else phase_tools
         rows=[]; f=base/'achados.tsv'
         if f.exists():
             for line in f.read_text(errors='replace').splitlines():
                 p=line.split('\t',4)
                 if len(p)==5: rows.append(p)
-        status=self.status.get()
-        interrupted_phase=None
         interruption_path=base/'interrupcao.json'
-        interrupted=self.stop_requested or interruption_path.is_file()
+        interrupted=stop_requested or interruption_path.is_file()
         if interrupted:
             status='Interrompida pelo usuário'
             try:
                 interrupted_phase=json.loads(interruption_path.read_text(encoding='utf-8')).get('fase')
             except (OSError,ValueError,AttributeError):
-                if self.stop_requested:
-                    interrupted_phase=getattr(self,'interrupted_phase',None)
+                if not stop_requested:
+                    interrupted_phase=None
             if type(interrupted_phase) is int and interrupted_phase in dict(PHASES):
                 status+=f' na fase {interrupted_phase:02d}'
             else:
                 interrupted_phase=None
         from collections import Counter
         counts=Counter(sev for sev,_,_,_,_ in rows)
-        phase_codes=getattr(self,'phase_codes',{})
+        saved_states={}
+        status_path=base/'fases_status.tsv'
+        if status_path.is_file():
+            with status_path.open(encoding='utf-8',errors='replace',newline='') as stream:
+                for record in csv.DictReader(stream,delimiter='\t'):
+                    if str(record.get('Fase','')).isdigit():
+                        saved_states[int(record['Fase'])]=record
+        open_phases=set()
+        event_path=base/'events.jsonl'
+        if event_path.is_file():
+            with event_path.open(encoding='utf-8', errors='replace') as stream:
+                for line in stream:
+                    try:
+                        event=json.loads(line)
+                    except ValueError:
+                        continue
+                    if not isinstance(event,dict) or type(event.get('phase')) is not int:
+                        continue
+                    phase=event['phase']
+                    if event.get('kind')=='fase_inicio':
+                        open_phases.add(phase)
+                    elif event.get('kind')=='fase_fim':
+                        open_phases.discard(phase)
+                        if type(event.get('exit_code')) is int and type(event.get('duration_ms')) is int and isinstance(event.get('class'),str):
+                            saved_states[phase]={
+                                'Codigo': str(event['exit_code']),
+                                'Estado': event['class'],
+                                'Duracao_segundos': str(event['duration_ms']//1000),
+                            }
+        for phase in open_phases:
+            saved_states.pop(phase,None)
+        planned_path=base/'fases_planejadas.txt'
+        planned = set()
+        if planned_path.is_file():
+            planned = {int(line) for line in planned_path.read_text(encoding='utf-8').splitlines()
+                       if line.isdecimal()}
+        if phase_codes is None or saved_states or open_phases:
+            phase_codes = {
+                **{phase: code for phase, code in (phase_codes or {}).items() if phase not in open_phases},
+                **{phase: int(row['Codigo']) for phase, row in saved_states.items()
+                   if str(row.get('Codigo', '')).lstrip('-').isdecimal()},
+            }
+        if finished_count is None or open_phases:
+            finished_count = len(phase_codes)
+        if total_phases is None:
+            total_phases = len(planned)
         successful=sum(code==0 for code in phase_codes.values())
         skipped=sum(code==3 for code in phase_codes.values())
         failed=sum(code not in (0,3) for code in phase_codes.values())
-        cards=''.join(f'<div class="metric"><span>{html.escape(label)}</span><strong>{number}</strong></div>' for label,number in (
-            ('Fases encerradas',f'{len(self.finished_phases)}/{self.total_phases}'),
+        metrics=[
+            ('Fases encerradas',f'{finished_count}/{total_phases}'),
             ('Fases processadas sem erro',successful),('Não executadas',skipped),('Falhas/parciais',failed),
-            ('Achados registrados',len(rows)),('Críticos',counts.get('CRÍTICO',0)),('Altos',counts.get('ALTO',0))))
+            ('Fases sem registro de término',len(open_phases)),
+            ('Achados registrados',len(rows)),('Críticos',counts.get('CRÍTICO',0)),('Altos',counts.get('ALTO',0)),
+        ]
+        for label, folder, filename in (
+            ('URLs com tentativa de SQLi', '11_sqli', 'candidatos.txt'),
+            ('URLs com tentativa de XSS', '13_xss', 'xss_candidatos.txt'),
+        ):
+            candidates=base/folder/filename
+            if not candidates.is_file():
+                continue
+            total=sum(bool(line.strip()) for line in candidates.read_text(encoding='utf-8',errors='replace').splitlines())
+            ledger=base/folder/'cobertura.tsv'
+            attempted=0
+            if ledger.is_file():
+                with ledger.open(encoding='utf-8',errors='replace',newline='') as stream:
+                    attempted=len({row['url'] for row in csv.DictReader(stream,delimiter='\t')
+                                   if row.get('url') and row.get('codigo')})
+            metrics.append((label, f'{attempted}/{total}'))
+        cards=''.join(f'<div class="metric"><span>{html.escape(label)}</span><strong>{number}</strong></div>'
+                      for label,number in metrics)
         doc=("""<!doctype html><html lang="pt-BR"><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>Relatório de varredura</title>
@@ -1885,7 +1990,7 @@ dl{margin:12px 0}dt{font-weight:700}dd{margin:2px 0 12px}
 <nav aria-label="Seções do relatório"><a href="#achados">Achados</a><a href="#cobertura">Cobertura</a><a href="#inventario">Inventário</a><a href="#diagnostico">Diagnóstico</a></nav>
 <div class="metrics">__CARDS__</div>
 <h2 id="achados">Achados e observações</h2>
-""").replace('__STATUS__',html.escape(status)).replace('__TARGET__',html.escape(self.target.get())).replace('__DATE__',time.strftime('%d/%m/%Y %H:%M:%S')).replace('__CARDS__',cards)
+""").replace('__STATUS__',html.escape(status)).replace('__TARGET__',html.escape(target)).replace('__DATE__',time.strftime('%d/%m/%Y %H:%M:%S')).replace('__CARDS__',cards)
         severity_order={'CRÍTICO': 0, 'ALTO': 1, 'MÉDIO': 2, 'BAIXO': 3, 'INFORMATIVO': 5}
         if not rows:
             doc+='<p class="note">Nenhum achado registrado nesta execução.</p>'
@@ -1907,7 +2012,7 @@ dl{margin:12px 0}dt{font-weight:700}dd{margin:2px 0 12px}
                 doc+=f'<dt>Evidência</dt><dd>{report_path_link(evidence,base)}</dd>'
             doc+='</dl>'
             if category=='CVE potencial':
-                doc+='<h4>Contexto da CVE</h4><pre>'+html.escape(cve_guidance(message,self.output_dir))+'</pre>'
+                doc+='<h4>Contexto da CVE</h4><pre>'+html.escape(cve_guidance(message,base))+'</pre>'
             doc+='</div></details>'
         connection_section=''
         # Quadro estruturado de registro do domínio, incluído também em relatórios parciais.
@@ -1938,18 +2043,9 @@ dl{margin:12px 0}dt{font-weight:700}dd{margin:2px 0 12px}
         else:
             domain_section.append('<p class="note">Dados ainda não disponíveis. Execute a Fase 1 para coletar WHOIS, RDAP e DNS.</p>')
         inventory=['<h2 id="inventario">Inventário por fase</h2>', *domain_section, '</div></details>']
-        saved_states={}
-        status_path=base/'fases_status.tsv'
-        if status_path.is_file():
-            with status_path.open(encoding='utf-8',errors='replace',newline='') as stream:
-                for record in csv.DictReader(stream,delimiter='\t'):
-                    if str(record.get('Fase','')).isdigit():
-                        saved_states[int(record['Fase'])]=record
-        planned_path=base/'fases_planejadas.txt'
         pending=set()
-        if interrupted and planned_path.is_file():
-            pending={int(line) for line in planned_path.read_text(encoding='utf-8').splitlines()
-                     if line.isdecimal()}
+        if interrupted:
+            pending = planned.copy()
             pending.difference_update(saved_states)
             if isinstance(interrupted_phase,int):
                 pending.discard(interrupted_phase)
@@ -1969,18 +2065,23 @@ dl{margin:12px 0}dt{font-weight:700}dd{margin:2px 0 12px}
             'pulada_pelo_usuario':'Pulada pelo usuário',
         }
         for n,name in PHASES:
-            data=self.phase_data(n,limit=None)
-            logs=getattr(self,'phase_messages',{}).get(n,[])
+            data=cls.read_phase_data(base,n,limit=None)
+            logs=phase_messages.get(n,[])
             record=saved_states.get(n)
             limit_file=base/'controle'/f'limite_{n}.txt'
             skipped_phase=(base/'controle'/f'pular_{n}').is_file()
             if not (data or logs or record or limit_file.is_file() or skipped_phase or
-                    n in pending or n==interrupted_phase):
+                    n in pending or n==interrupted_phase or n in open_phases):
                 continue
             inventory.append(f'<details><summary><strong>Fase {n:02d} · {html.escape(name)}</strong></summary>'
-                             f'<div class="detail" id="fase-{n}"><p>Ferramentas · {html.escape(self.PHASE_TOOLS.get(n,"Consultar logs"))}</p>')
-            if n==interrupted_phase or n in pending:
-                label='Interrompida pelo usuário' if n==interrupted_phase else 'Pendente após interrupção'
+                             f'<div class="detail" id="fase-{n}"><p>Ferramentas · {html.escape(phase_tools.get(n,"Consultar logs"))}</p>')
+            if n==interrupted_phase or n in pending or n in open_phases:
+                if n==interrupted_phase:
+                    label='Interrompida pelo usuário'
+                elif n in open_phases:
+                    label='Interrompida sem registro de término'
+                else:
+                    label='Pendente após interrupção'
                 inventory.append(f'<p><strong>Situação</strong> {label}</p>')
                 coverage.append(f'<tr><td><a href="#fase-{n}">{n:02d} — {html.escape(name)}</a></td><td>{label}</td><td>—</td></tr>')
             elif record:
@@ -1994,7 +2095,7 @@ dl{margin:12px 0}dt{font-weight:700}dd{margin:2px 0 12px}
                 inventory.append('<p class="note">'+html.escape(limit_file.read_text(encoding='utf-8',errors='replace'))+'</p>')
             if skipped_phase:
                 inventory.append('<p class="note">Pulo solicitado pelo usuário. Evidências existentes podem ser parciais.</p>')
-            folder=self.PHASE_FILES.get(n,('',[]))[0]
+            folder=cls.PHASE_FILES.get(n,('',[]))[0]
             if folder and (base/folder).is_dir():
                 inventory.append('<p>'+report_path_link(folder,base,'Abrir pasta da fase')+'</p>')
                 tool_runs=[]
@@ -2024,9 +2125,10 @@ dl{margin:12px 0}dt{font-weight:700}dd{margin:2px 0 12px}
                 preview = len(content) > 32000
                 if preview:
                     content = content[:16000].rsplit('\n', 1)[0]
-                target=self.target.get().strip()
-                target=target if target.startswith(('http://','https://')) else 'https://'+target
-                formatted=report_links(content,base_url=target if filename=='endpoints.tsv' else None)
+                target_url = target.strip()
+                if not target_url.startswith(('http://', 'https://')):
+                    target_url = 'https://' + target_url
+                formatted=report_links(content,base_url=target_url if filename=='endpoints.tsv' else None)
                 file_link=report_path_link(Path(folder)/filename,base,filename)
                 inventory.append(f'<h4>{file_link} — {count} linhas</h4><pre style="white-space:pre-wrap;overflow-wrap:anywhere">{formatted}</pre>')
                 if preview:
@@ -2058,13 +2160,15 @@ dl{margin:12px 0}dt{font-weight:700}dd{margin:2px 0 12px}
             path=base/relative
             if path.is_file():
                 diagnostics.append('<h3>'+report_path_link(relative,base)+'</h3><pre style="white-space:pre-wrap">'+report_links(path.read_text(encoding='utf-8',errors='replace'))+'</pre>')
+        if (base/'events.jsonl').is_file():
+            diagnostics.append('<p>'+report_path_link('events.jsonl',base)+'</p>')
+        if (base/'target.json').is_file():
+            diagnostics.append('<p>'+report_path_link('target.json',base)+'</p>')
         if len(diagnostics)==2:
             diagnostics.append('<p class="note">Nenhum arquivo de diagnóstico disponível.</p>')
         doc += ''.join(inventory) + ''.join(diagnostics) + '</div></details></main></body></html>'
         dest = base / 'relatorio.html'
         prefs.salvar_texto(dest, doc)
-        if open_browser:
-            self._launch_report(dest)
         return dest
 
     def send_report_telegram(self, path):
@@ -2424,4 +2528,12 @@ dl{margin:12px 0}dt{font-weight:700}dd{margin:2px 0 12px}
         self.root.destroy()
 
 if __name__=='__main__':
-    root=tk.Tk(className='Cyberpm'); Cyberpm(root); root.mainloop()
+    if sys.argv[1:2] == ['--gerar-relatorio']:
+        output_dir, target, code = sys.argv[2:]
+        status, _, _ = execution_outcome(int(code), finished=True)
+        tools = dict(line.rstrip('\n').split('\t', 1) for line in sys.stdin if '\t' in line)
+        phase_tools = {number: tools.get(str(number), Cyberpm.PHASE_TOOLS[number]) for number, _ in PHASES}
+        path = Cyberpm.write_report(output_dir, target, status, phase_tools=phase_tools)
+        print(f'[RELATÓRIO] Gerado automaticamente: {path}')
+    else:
+        root=tk.Tk(className='Cyberpm'); Cyberpm(root); root.mainloop()

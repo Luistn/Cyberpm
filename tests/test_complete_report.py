@@ -9,6 +9,20 @@ from gui_helpers import report_links, report_path_link
 
 
 class CompleteReportTests(unittest.TestCase):
+    def test_event_report_lists_phase_without_finish_even_with_truncated_tail(self):
+        with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as directory:
+            base = Path(directory)
+            (base / 'fases_planejadas.txt').write_text('14\n15\n', encoding='utf-8')
+            (base / 'events.jsonl').write_text(
+                '{"phase":14,"kind":"fase_fim","class":"processada","exit_code":0,"duration_ms":3000}\n'
+                '{"phase":15,"kind":"fase_inicio"}\n'
+                '{"phase":15,', encoding='utf-8')
+            report = Cyberpm.write_report(base, 'example.invalid', 'Interrompida')
+            result = report.read_text(encoding='utf-8')
+            self.assertIn('<strong>1/2</strong>', result)
+            self.assertIn('Interrompida sem registro de término', result)
+            self.assertIn('Processada · 3 s', result)
+
     def test_interrupted_report_lists_active_and_pending_phases(self):
         with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as directory:
             base=Path(directory)

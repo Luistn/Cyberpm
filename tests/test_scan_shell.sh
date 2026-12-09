@@ -72,6 +72,27 @@ grep -q tls_timeout "$OUT/00_conexao/estado.json"
 export CURL_FIXTURE=ready
 connection_preflight > "$OUT/preflight-ready.log"
 grep -q http_received "$OUT/00_conexao/estado.json"
+# A restricted response cannot support a negative CORS conclusion.
+(
+  curl(){
+    while (($#)); do
+      if [[ "$1" == -D ]]; then
+        printf 'HTTP/1.1 %s\r\nAccess-Control-Allow-Origin: *\r\n\r\n' "$CORS_STATUS" > "$2"
+        shift
+      fi
+      shift
+    done
+    printf '%s' "$CORS_STATUS"
+  }
+  CORS_STATUS=403
+  cors_rc=0
+  phase_22 > "$OUT/cors.log" || cors_rc=$?
+  [[ "$cors_rc" == 5 ]]
+  grep -q 'HTTP 403' "$OUT/22_cors/cors.txt"
+  CORS_STATUS=204
+  phase_22 > "$OUT/cors.log"
+  grep -q 'origem curinga encontrada' "$OUT/cors.log"
+)
 # SQLi samples repeated route shapes; XSS retains existing coverage.
 mkdir -p "$OUT/07_params"
 for n in $(seq 1 17); do printf 'https://example.invalid/page?id=%s\n' "$n"; done > "$OUT/07_params/com_param.txt"
@@ -123,10 +144,39 @@ phase_8(){ touch "$CURL_FAIL_FILE"; return 1; }
 phase_29(){ touch "$RUNTIME_ROOT/js_executed"; }
 export CURL_FIXTURE=ready
 PHASE_LIST='5 6'
+CYBERPM_CLI_OUTPUT=1
 if run_target > "$RUNTIME_ROOT/lost-connection.log"; then exit 1; fi
+grep -Fq "[RELATÓRIO] Gerado automaticamente: $OUT/relatorio.html" "$RUNTIME_ROOT/lost-connection.log"
+grep -Fq '<strong>2/2</strong>' "$OUT/relatorio.html"
+grep -Fq 'Executado com ressalvas' "$OUT/relatorio.html"
+grep -Fq 'Sem resposta HTTP' "$OUT/relatorio.html"
 [[ ! -f "$RUNTIME_ROOT/js_executed" ]]
 grep -q http_received "$OUT/00_conexao/estado.json"
 grep -q tls_timeout "$OUT/00_conexao/rechecagem_fase_5/estado.json"
 grep -q $'6\t3\t' "$OUT/fases_status.tsv"
 grep -q 'Fases web seguintes suspensas' "$RUNTIME_ROOT/lost-connection.log"
+grep -Fq 'href="./events.jsonl"' "$OUT/relatorio.html"
+grep -Fq 'href="./target.json"' "$OUT/relatorio.html"
+python -B - "$OUT/target.json" <<'PYTARGET'
+import json
+import sys
+from pathlib import Path
+
+target = json.loads(Path(sys.argv[1]).read_text())
+assert target["host"] == "example.invalid"
+assert target["observed_peer_ip"] == "192.0.2.1"
+assert target["http_status"] == "200"
+assert target["cdn"]["edge"] is None
+PYTARGET
+python -B - "$OUT/events.jsonl" <<'PYEVENTS'
+import json
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as stream:
+    events = [json.loads(line) for line in stream]
+assert [(event["phase"], event["class"]) for event in events
+        if event["kind"] == "fase_fim"] == [(5, "erro_ou_parcial"), (6, "nao_executada_sem_conexao")]
+assert any(event["kind"] == "ferramenta_fim" and event["class"] == "tempo_esgotado"
+           and event["phase"] == 5 and event["exit_code"] == 28 for event in events)
+PYEVENTS
 printf 'Scan shell regression checks passed\n'

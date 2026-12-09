@@ -8,6 +8,7 @@ import subprocess
 import sys
 from update_checker import check_updates, display_version
 from startup_art import ascii_art
+from ui.telegram_client import notify_terminal
 from browser_runtime import gui_python, gui_environment, repair_browser
 
 BASE = Path(__file__).resolve().parent
@@ -144,8 +145,16 @@ def main():
         out.mkdir(parents=True, exist_ok=True)
         (out / 'observacoes_cyberpm.txt').write_text(a.obs + '\n', encoding='utf-8')
         print(f'[Cyberpm] Observação salva em {out / "observacoes_cyberpm.txt"}')
+    shell_handles_telegram = bool(env.get('TELEGRAM_TOKEN', '').strip() and
+                                  env.get('TELEGRAM_CHAT', '').strip())
     try:
-        return subprocess.call(cmd, env=env)
+        if not shell_handles_telegram:
+            notify_terminal('CyberPM · --alvo · Execução iniciada')
+        code = subprocess.call(cmd, env=env)
+        if not shell_handles_telegram:
+            status = 'Concluído' if code == 0 else f'Encerrado com código {code}'
+            notify_terminal(f'CyberPM · --alvo · {status}')
+        return code
     except KeyboardInterrupt:
         return 130
 

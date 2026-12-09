@@ -334,7 +334,9 @@ def vm_flag_report(source, stop=None, *, progress=None, prefixes=(), guest_direc
     root = Path(source).expanduser().resolve(strict=True)
     results = []
     errors = []
-    prefixes = tuple(dict.fromkeys(prefixes))
+    prefixes = tuple(dict.fromkeys(
+        prefix for value in prefixes for part in value.split(',') if (prefix := part.strip())
+    ))
     pattern, markers = flag_format(prefixes)
     stats = ScanStats(progress=progress, on_finding=on_finding, pattern=pattern, markers=markers,
                       on_percent=on_percent, resume_gate=resume_gate, on_location=on_location,

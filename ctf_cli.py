@@ -9,6 +9,7 @@ from urllib.error import HTTPError, URLError
 
 from ctf_tools import deepseek_flag_report, resolve_ctf_api_key
 from ctf_vm import vm_flag_report
+from ui.telegram_client import notify_terminal
 
 CHAT_PROMPT = (
     'Responda em português. Ajude a interpretar evidências, logs e arquivos apresentados pelo usuário, '
@@ -133,7 +134,7 @@ def main(argv=None, *, vm_alias=None):
     vm.add_argument('origem', nargs='?' if vm_alias else None, type=Path,
                     help='pasta ou imagem de disco a inspecionar')
     vm.add_argument('--prefixo', action='append', default=[], metavar='NOME',
-                    help="procura NOME{…}; repita para vários prefixos ou passe '*' para procurar qualquer prefixo")
+                    help="procura NOME{…}; separe prefixos por vírgula, repita a opção ou passe '*'")
     vm.add_argument('--diretorio', default='/', metavar='/CAMINHO',
                     help='restringe a busca no disco a um diretório do sistema convidado')
     deepseek = commands.add_parser('deepseek', help='conversa com DeepSeek ou confere flags PMERJ em texto')
@@ -169,18 +170,26 @@ def main(argv=None, *, vm_alias=None):
                     print()
                     return 0
                 if formato:
-                    args.prefixo = [prefixo.strip() for prefixo in formato.split(',')]
+                    args.prefixo = [formato]
 
             def progress(status):
                 print_vm_status(status, '36', stream=sys.stderr)
 
+            def report_finding(finding):
+                candidate = finding.startswith('Candidata a flag · ')
+                print_vm_status(finding, '1;32' if candidate else '33', stream=sys.stdout)
+                if vm_alias and candidate:
+                    notify_terminal(f'CyberPM · {vm_alias}\n{finding.splitlines()[0]}')
+
+            if vm_alias:
+                notify_terminal(f'CyberPM · {vm_alias} · Inspeção iniciada')
             print(vm_flag_report(args.origem, prefixes=args.prefixo, guest_directory=args.diretorio,
                                  progress=progress if vm_alias or sys.stderr.isatty() else None,
                                  kali_commands=True,
-                                 on_finding=lambda finding: print_vm_status(
-                                     finding, '1;32' if finding.startswith('Candidata a flag · ') else '33',
-                                     stream=sys.stdout),
+                                 on_finding=report_finding,
                                  on_hint=lambda hint: print_vm_status(hint, '33', stream=sys.stdout)))
+            if vm_alias:
+                notify_terminal(f'CyberPM · {vm_alias} · Inspeção concluída')
             return 0
         key, openrouter = resolve_ctf_api_key()
         if not key:

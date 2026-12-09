@@ -482,7 +482,7 @@ class CtfWindow(tk.Toplevel):
             'separe vários por vírgula ou use * para procurar qualquer prefixo.', parent=self)
         if value is None:
             return
-        prefixes = tuple(part.strip() for part in value.split(',') if part.strip())
+        prefixes = (value,)
         guest_directory = '/'
         if not choice:
             value = simpledialog.askstring(
@@ -518,13 +518,18 @@ class CtfWindow(tk.Toplevel):
 
         def inspect():
             try:
-                return vm_flag_report(path, self.stop_event, prefixes=prefixes,
-                                      guest_directory=guest_directory, resume_gate=resume_gate,
-                                      progress=lambda status: self.events.put(('status', status)),
-                                      on_percent=lambda value: self.events.put(('vm-progress', value)),
-                                      on_location=lambda location: setattr(self, 'vm_location', location),
-                                      prepare_disk=self.prepare_vm_disk, on_finding=report_finding,
-                                      on_hint=lambda hint: self.events.put(('log', hint + '\n')))
+                if notifications is not None:
+                    notifications.put('Inspeção iniciada')
+                report = vm_flag_report(path, self.stop_event, prefixes=prefixes,
+                                        guest_directory=guest_directory, resume_gate=resume_gate,
+                                        progress=lambda status: self.events.put(('status', status)),
+                                        on_percent=lambda value: self.events.put(('vm-progress', value)),
+                                        on_location=lambda location: setattr(self, 'vm_location', location),
+                                        prepare_disk=self.prepare_vm_disk, on_finding=report_finding,
+                                        on_hint=lambda hint: self.events.put(('log', hint + '\n')))
+                if notifications is not None and not self.stop_event.is_set():
+                    notifications.put('Inspeção concluída')
+                return report
             finally:
                 if notifications is not None:
                     notifications.put(None)
@@ -535,11 +540,11 @@ class CtfWindow(tk.Toplevel):
         token, chat = settings
         heading = f'CyberPM · CTF · Inspeção de VM · {source}\n'
         limit = telegram_client.LIMITE - len(heading)
-        for finding in iter(notifications.get, None):
-            for start in range(0, len(finding), limit):
-                ok, reason = telegram_client.enviar(token, chat, heading + finding[start:start + limit])
+        for message in iter(notifications.get, None):
+            for start in range(0, len(message), limit):
+                ok, reason = telegram_client.enviar(token, chat, heading + message[start:start + limit])
                 if not ok:
-                    self.events.put(('log', f'[Telegram] Falha ao enviar achado da VM ({reason}).\n'))
+                    self.events.put(('log', f'[Telegram] Falha ao enviar notificação da VM ({reason}).\n'))
 
     def prepare_vm_disk(self):
         missing = [(tool, package) for tool, package in DISK_TOOLS.items() if not shutil.which(tool)]

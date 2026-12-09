@@ -144,11 +144,41 @@ replay_hint(){
     info 'Credenciais foram substituídas por variáveis; defina-as no seu terminal quando necessário.'
   fi
 }
+record_event(){
+  [[ -f "$OUT/events.jsonl" ]] || return 0
+  python3 - "$OUT/events.jsonl" "${phase_id:-}" "$@" <<'PYEVENT' || warn "Falha ao gravar evento em $OUT/events.jsonl"
+import json
+import sys
+from datetime import datetime, timezone
+
+path, phase, kind, subject, state, code, evidence, command, *duration = sys.argv[1:]
+event = {
+    "timestamp": datetime.now(timezone.utc).isoformat(),
+    "kind": kind,
+    "phase": int(phase) if phase else None,
+    "subject": subject,
+    "class": state,
+    "exit_code": int(code) if code else None,
+    "evidence": evidence,
+}
+if command:
+    event["command"] = command
+if duration:
+    event["duration_ms"] = int(duration[0])
+# One append per event, including when a phase launches multiple tools.
+with open(path, "ab", buffering=0) as stream:
+    stream.write((json.dumps(event, ensure_ascii=True) + "\n").encode("utf-8"))
+PYEVENT
+}
+
 bounded_tool(){ # segundos prefixo comando argumentos...
   local seconds="$1" prefix="$2" rc=0; shift 2
+  local command_text tool_state=encerrado started=$SECONDS
+  command_text=$(replay_text "$@")
   printf 'ferramenta=%s\ninicio=%s\nlimite_segundos=%s\nestado=executando\n' "${1##*/}" "$(date -u +%FT%TZ)" "$seconds" > "$prefix.exec.txt"
-  printf 'comando=%s\n' "$(replay_text "$@")" >> "$prefix.exec.txt"
-  info "Executando: $(replay_text "$@")"
+  printf 'comando=%s\n' "$command_text" >> "$prefix.exec.txt"
+  record_event ferramenta_inicio "${1##*/}" executando "" "$prefix.exec.txt" "$command_text"
+  info "Executando: $command_text"
   # Keep evidence while forwarding both streams to the live log.
   local stdout_fd stderr_fd stdout_pid stderr_pid
   exec {stdout_fd}> >(tee "$prefix.stdout"); stdout_pid=$!
@@ -164,10 +194,21 @@ bounded_tool(){ # segundos prefixo comando argumentos...
   printf 'fim=%s\ncodigo=%s\nestado=encerrado\nstdout_bytes=%s\nstderr_bytes=%s\n' "$(date -u +%FT%TZ)" "$rc" "$(wc -c < "$prefix.stdout")" "$(wc -c < "$prefix.stderr")" >> "$prefix.exec.txt"
   printf '%s\t%s\t%s\n' "${1##*/}" "$rc" "$prefix" >> "$OUT/ferramentas.tsv"
   if ((rc == 124 || rc == 137)); then
+    tool_state=interrompido
     warn "${1##*/}: limite de ${seconds}s atingido; saída parcial: $prefix.stdout"
   elif ((rc != 0)); then
+    tool_state=erro_ferramenta
+    case "${1##*/}:$rc" in
+      curl:5|curl:6) tool_state=erro_resolucao;;
+      curl:7) tool_state=erro_conexao;;
+      curl:22) tool_state=erro_http;;
+      curl:28) tool_state=tempo_esgotado;;
+      curl:35|curl:60) tool_state=erro_tls;;
+      *:126|*:127) tool_state=erro_execucao;;
+    esac
     warn "${1##*/}: código $rc; detalhes: $prefix.stderr e $prefix.stdout"
   fi
+  record_event ferramenta_fim "${1##*/}" "$tool_state" "$rc" "$prefix.exec.txt" "" "$(((SECONDS-started)*1000))"
   ((rc == 0)) || replay_hint "$@"
   return "$rc"
 }
@@ -535,7 +576,6 @@ PYREG
   mv "$f/subs.filtered" "$f/subs.txt"
   local n; n=$(wc -l < "$f/subs.txt")
   info "Subdomínios únicos: $n"
-  if ((n>0)); then register_finding "INFORMATIVO" "Recon" "$n subdomínio(s) descoberto(s)" "$f/subs.txt"; fi
   if ((partial == 0 && crt_unavailable)); then return 4; fi
   return "$partial"
 }
@@ -552,7 +592,7 @@ phase_2(){
     local nbudget; nbudget=$(scan_timeout "$NAABU_TIMEOUT") || nbudget=90
     info "Naabu: varredura rapida das 1000 portas mais comuns em $HOST"
     bounded_tool "$nbudget" "$f/naabu" naabu -host "$HOST" -top-ports 1000 -rate 1000 -silent -o "$f/naabu.txt" || true
-    awk -F: 'NF>1{print $NF}' "$f/naabu.txt" 2>/dev/null | sort -un | paste -sd, > "$f/naabu_list.txt"
+    awk -F: 'NF > 1 && $NF ~ /^[0-9]+$/ && $NF > 0 && $NF < 65536 {print $NF + 0}' "$f/naabu.txt" 2>/dev/null | sort -un | paste -sd, > "$f/naabu_list.txt"
     if [[ -s "$f/naabu_list.txt" ]]; then
       nmap_ports=$(cat "$f/naabu_list.txt")
       info "Naabu: portas candidatas -> $nmap_ports"
@@ -568,12 +608,8 @@ temporary.write_text(json.dumps({'host': host, 'ports': [{'port': port} for port
                                 indent=2), encoding='utf-8')
 temporary.replace(path)
 PYNAABU
-      if [[ -s "$f/naabu_portas.json" && -n "$FIND_FILE" && -n "$TREE_FILE" ]]; then
-        register_finding "INFORMATIVO" "Portas candidatas" \
-          "Naabu registrou portas TCP candidatas para revisão de serviços" "$f/naabu_portas.json"
-      fi
     else
-      warn "Naabu: nenhuma porta aberta detectada"
+      warn "Naabu: nenhuma porta candidata registrada; consulte naabu.exec.txt e naabu.stderr"
     fi
   fi
   if have nmap; then
@@ -758,7 +794,6 @@ phase_4(){
   if ((n>0)); then
     info "Amostra das URLs (inventário, não vulnerabilidades):"
     head -n 15 "$f/urls.txt" | while IFS= read -r item; do info "  ${item:0:250}"; done
-    register_finding "INFORMATIVO" "Crawl" "$n URL(s) mapeada(s)" "$f/urls.txt"
   else
     warn "Nenhuma URL coletada; verifique as ferramentas e a conectividade"
   fi
@@ -980,7 +1015,6 @@ phase_10(){
   if [[ "$n" -gt 0 ]]; then
     info "CVEs: $n identificadores únicos citados nas ferramentas; aplicabilidade e exploração não confirmadas"
     while IFS= read -r id; do
-      register_finding "INFORMATIVO" "CVE potencial" "$id — referência da ferramenta; validar produto, versão e configuração afetados" "$f/cves.txt"
       info "CVE: $id · referência: https://www.cve.org/CVERecord?id=$id · fontes em $f/cves.txt"
     done < "$f/ids.txt"
     info "CVEs: o arquivo cves.txt mantém os identificadores e arquivos de origem. Correção depende da aplicabilidade e do aviso oficial do fornecedor; não executar PoC apenas pela citação."
@@ -1254,14 +1288,21 @@ phase_21(){
 phase_22(){
   hdr "FASE 22 · CORS mal configurado"
   local f="$OUT/22_cors"; mkdir -p "$f"
-  local rc=0
-  curl -sk -H 'Origin: https://evil.com' -D "$f/headers.txt" -o /dev/null -m 10 "$BASE" 2>"$f/curl.stderr" || rc=$?
+  local rc=0 code
+  : > "$f/cors.txt"
+  code=$(curl -sS -H 'Origin: https://cors-check.invalid' -D "$f/headers.txt" -o /dev/null -w '%{http_code}' -m 10 "$BASE" 2>"$f/curl.stderr") || rc=$?
   if (( rc != 0 )); then
     warn "CORS: consulta falhou ($rc); detalhes: $f/curl.stderr"
     return "$rc"
   fi
-  grep -i '^access-control-allow-origin:' "$f/headers.txt" > "$f/cors.txt" || true
-  if grep -qi '\*' "$f/cors.txt"; then
+  if [[ "$code" != 2[0-9][0-9] ]]; then
+    printf 'HTTP %s. Avaliação CORS inconclusiva.\n' "${code:-indisponível}" > "$f/cors.txt"
+    warn "$(cat "$f/cors.txt")"
+    return 5
+  fi
+  awk '/^HTTP\// {headers=""} tolower($0) ~ /^access-control-allow-origin:/ {headers=headers $0 ORS} END {printf "%s", headers}' \
+    "$f/headers.txt" > "$f/cors.txt"
+  if grep -qiE '^access-control-allow-origin:[[:space:]]*\*[[:space:]]*$' "$f/cors.txt"; then
     info "CORS: origem curinga encontrada; validar se o recurso contém dados sensíveis: $f/cors.txt"
   else
     info "CORS: nenhuma origem curinga encontrada; resultado não comprova ausência de falhas"
@@ -1445,7 +1486,6 @@ phase_29(){
     info "Recurso público Wix/Thunderbolt detectado: classificado como tecnologia, não vulnerabilidade"
     grep -iE 'siteassets\.parastorage\.com|static\.parastorage\.com' "$f/endpoints.tsv" > "$f/wix_recursos_publicos.tsv" || true
   fi
-  [[ "$ne" -gt 0 ]] && register_finding "INFORMATIVO" "Inventário de endpoints JS" "$ne URL(s)/endpoint(s) identificados; não indica vulnerabilidade" "$f/endpoints.tsv"
   if [[ ! -s "$f/manifest.tsv" ]]; then
     warn "Coleta JS inconclusiva: nenhum arquivo baixado; não comprova ausência de endpoints ou segredos."
     return 1
@@ -1588,9 +1628,13 @@ install_missing_tools(){
 connection_preflight(){
   local f="${1:-$OUT/00_conexao}" rc=0 health_rc=0
   mkdir -p "$f"
+  (umask 077; : > "$f/headers.txt") || return 1
   info "Verificando disponibilidade HTTP/TLS (maximo 25s)..."
-  bounded_tool 28 "$f/curl" curl -sS --max-filesize 2000000 --connect-timeout 15 --max-time 25 "${HDRS[@]}" -o /dev/null -w $'%{http_code}\n%{remote_ip}\n%{time_namelookup}\n%{time_connect}\n%{time_appconnect}\n%{time_starttransfer}\n' "$BASE" || rc=$?
-  python3 "$SCRIPT_DIR/connection_health.py" --base "$BASE" --metrics "$f/curl.stdout" --exit-code "$rc" --out "$f/estado.json" || health_rc=$?
+  bounded_tool 28 "$f/curl" curl -sS --max-filesize 2000000 --connect-timeout 15 --max-time 25 "${HDRS[@]}" -D "$f/headers.txt" -o /dev/null -w $'%{http_code}\n%{remote_ip}\n%{time_namelookup}\n%{time_connect}\n%{time_appconnect}\n%{time_starttransfer}\n' "$BASE" || rc=$?
+  local -a target_args=()
+  [[ "$f" != "$OUT/00_conexao" || ! -f "$OUT/events.jsonl" ]] ||
+    target_args=(--target-out "$OUT/target.json" --host "$HOST" --origin "${ROOT:-$BASE}")
+  python3 "$SCRIPT_DIR/connection_health.py" --base "$BASE" --metrics "$f/curl.stdout" --exit-code "$rc" --out "$f/estado.json" --headers "$f/headers.txt" "${target_args[@]}" || health_rc=$?
   if ((health_rc != 0)); then
     warn "Sem resposta HTTP: fases web serão marcadas como não executadas. Reconhecimento e portas continuam independentes."
     replay_hint curl -vI --connect-timeout 30 --max-time 60 "$BASE"
@@ -1713,6 +1757,7 @@ run_target(){
   TREE_FILE="$OUT/arvore.txt"; : > "$TREE_FILE"
   printf 'Ferramenta\tCodigo\tEvidencia\n' > "$OUT/ferramentas.tsv"
   printf 'Fase\tCodigo\tDuracao_segundos\tEstado\n' > "$OUT/fases_status.tsv"
+  : > "$OUT/events.jsonl" || return 1
   HDRS=(-A "Mozilla/5.0 (PentestOrchestrator/$VERSION)")
   case "$AUTH_MODE" in
     bearer) HDRS+=(-H "Authorization: Bearer $AUTH_SECRET");;
@@ -1744,6 +1789,7 @@ run_target(){
     RUNS[$p]=$(( ${RUNS[$p]:-0}+1 ))
     local phase_id="$p"
     printf "EVENT|START|%s\n" "$phase_id"
+    record_event fase_inicio "$phase_id" executando "" "$OUT/fases_status.tsv" ""
     local phase_rc=0 phase_start=$SECONDS phase_state=processada
     if [[ -f "$OUT/controle/pular_$phase_id" ]]; then
       phase_rc=3
@@ -1788,7 +1834,7 @@ run_target(){
       phase_state=parcial_fonte_externa
     elif ((phase_id == 16 && phase_rc == 4)); then
       phase_state=parcial_evidencias
-    elif ((phase_id == 11 && phase_rc == 5)); then
+    elif ((phase_rc == 5)) && [[ "${LEGACY_BY_NEW[$phase_id]}" == 22 || "$phase_id" == 11 ]]; then
       phase_state=evidencia_ausente
     elif ((phase_rc != 0)); then
       phase_state=erro_ou_parcial
@@ -1799,7 +1845,9 @@ run_target(){
         28|29) phase_state=manual;;
       esac
     fi
-    printf '%s\t%s\t%s\t%s\n' "$phase_id" "$phase_rc" "$((SECONDS-phase_start))" "$phase_state" >> "$OUT/fases_status.tsv"
+    local elapsed=$((SECONDS-phase_start))
+    record_event fase_fim "$phase_id" "$phase_state" "$phase_rc" "$OUT/fases_status.tsv" "" "$((elapsed*1000))"
+    printf '%s\t%s\t%s\t%s\n' "$phase_id" "$phase_rc" "$elapsed" "$phase_state" >> "$OUT/fases_status.tsv"
     if ((phase_rc != 0 && phase_rc != 3)); then
       failed_phases=$((failed_phases+1))
       if [[ "$phase_state" == parcial_fonte_externa ]]; then
@@ -1827,6 +1875,10 @@ run_target(){
   tree_rebuild
   local final_code=0
   ((failed_phases == 0 && skipped_phases == 0)) || final_code=1
+  if [[ "${CYBERPM_CLI_OUTPUT:-}" == 1 ]]; then
+    phase_tools | python3 "$SCRIPT_DIR/cyberpm_gui.py" --gerar-relatorio "$OUT" "$BASE" "$final_code" ||
+      warn "Não foi possível gerar o relatório HTML em $OUT."
+  fi
   printf 'EVENT|FINISH|%s\n' "$final_code"
   hdr "FIM · achados: $(wc -l <"$FIND_FILE" 2>/dev/null || echo 0) · árvore: $TREE_FILE"
   info "Fases não executadas: $skipped_phases. Fases com erro/resultado parcial: $failed_phases; fases sem erro podem conter apenas inventário ou testes não executados (consulte o log)"
