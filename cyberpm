@@ -84,13 +84,13 @@ def main():
     if '--banner' in sys.argv:
         print(ascii_art())
         return 0
-    # A instalação local de estudo só atualiza com --atualizar.
     if '--atualizar' in sys.argv:
         return check_updates(BASE, interactive=True, force=True)
     # Comando amigável para abrir a interface: cyberpm open (ou cyberpm abrir).
     if len(sys.argv) >= 2 and sys.argv[1].lower() in ('open', 'abrir'):
         if len(sys.argv) > 2 and sys.argv[2:] != ['ai']:
             p.error('use apenas: cyberpm open')
+        check_updates(BASE, automatic=True)
         return open_gui()
     a = p.parse_args()
     if a.vm is not None:
@@ -113,6 +113,8 @@ def main():
     if a.gui or not a.alvo:
         if not a.alvo and (a.rapido or a.completo or a.profundo or a.fases or a.scope):
             p.error('--alvo é obrigatório para execução via terminal')
+        if not a.sem_verificar_atualizacao:
+            check_updates(BASE, automatic=True)
         return open_gui()
     if not (BASE / 'cyberpm.sh').is_file():
         p.error('cyberpm.sh não encontrado junto ao Cyberpm')

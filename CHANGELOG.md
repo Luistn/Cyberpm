@@ -1,3 +1,8 @@
+## v1.7.54
+
+- Os botões Achados, JS & Segredos e Portas piscam quando há resultados disponíveis.
+- Ao iniciar o CyberPM, as atualizações oficiais são verificadas e instaladas automaticamente.
+
 ## v1.7.51
 
 - Atualizações nos módulos CTF e máquinas virtuais.

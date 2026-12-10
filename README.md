@@ -246,7 +246,7 @@ A integração é opcional. O tutorial completo está em **[docs/TELEGRAM.md](do
 
 As versões oficiais são publicadas em: **https://github.com/Luistn/Cyberpm/releases**.
 
-Use `cyberpm --atualizar` para consultar a última release oficial e aplicá-la. A instalação requer um clone Git na branch `main`, com o remoto oficial. O atualizador faz um backup local das alterações de trabalho antes de aplicar a release e preserva as configurações em `~/.config/cyberpm` e os resultados em `cyberpm-out`.
+Ao executar `cyberpm`, o programa consulta o GitHub e tenta instalar automaticamente as atualizações oficiais antes de abrir a interface. Use `cyberpm --sem-verificar-atualizacao` para abrir sem consultar o GitHub, ou `cyberpm --atualizar` para atualizar manualmente. A instalação requer um clone Git na branch `main`, com o remoto oficial. O atualizador preserva as configurações em `~/.config/cyberpm` e os resultados em `cyberpm-out`.
 
 Para que a verificação funcione, o arquivo `update_config.json` do projeto deve conter:
 

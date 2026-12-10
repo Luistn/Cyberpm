@@ -62,7 +62,7 @@ class StartupUpdateTests(unittest.TestCase):
                         installer.assert_not_called()
                         self.assertFalse(any(call.args[1] == 'merge' for call in git.call_args_list))
 
-    def test_default_command_opens_local_gui_without_update_or_ascii(self):
+    def test_default_command_updates_before_opening_gui(self):
         events = []
         output = io.StringIO()
         with patch('update_checker.check_updates', side_effect=lambda *a, **kw: events.append(('update', kw))), \
@@ -70,8 +70,17 @@ class StartupUpdateTests(unittest.TestCase):
                 patch.object(sys, 'argv', ['cyberpm']), contextlib.redirect_stdout(output):
             launcher = runpy.run_path(str(ROOT / 'cyberpm'))
             self.assertEqual(launcher['main'](), 0)
-        self.assertEqual([item[0] for item in events], ['gui'])
+        self.assertEqual([item[0] for item in events], ['update', 'gui'])
+        self.assertEqual(events[0][1], {'automatic': True})
         self.assertEqual(output.getvalue(), '')
+
+    def test_startup_can_skip_update(self):
+        with patch('update_checker.check_updates') as update, \
+                patch('subprocess.call', return_value=0), \
+                patch.object(sys, 'argv', ['cyberpm', '--sem-verificar-atualizacao']):
+            launcher = runpy.run_path(str(ROOT / 'cyberpm'))
+            self.assertEqual(launcher['main'](), 0)
+        update.assert_not_called()
 
     def test_api_failure_falls_back_to_official_release_page(self):
         response = SimpleNamespace(geturl=lambda: 'https://github.com/Luistn/Cyberpm/releases/tag/v1.4.5')

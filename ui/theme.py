@@ -43,6 +43,12 @@ def aplicar(root, F):
               bordercolor=[('focus','#f1f5f9'),('!focus','#747b84')])
 
     s.configure('Help.TButton',padding=(2,0),font=(F,8),width=2)
+    s.configure('ResultAlert.TButton',background='#d29922',foreground='#111111',
+                bordercolor='#f6c453',lightcolor='#d29922',darkcolor='#d29922',
+                padding=(10,6),font=(F,9,'bold'))
+    s.map('ResultAlert.TButton',background=[('active','#efb43d'),('!disabled','#d29922')],
+          foreground=[('!disabled','#111111')],lightcolor=[('!disabled','#d29922')],
+          darkcolor=[('!disabled','#d29922')])
     s.configure('Toolbar.TButton',padding=(6,5),font=(F,9))
     for action in ('Start', 'Stop'):
         s.configure(f'Toolbar.{action}.TButton',padding=(6,5),font=(F,9,'bold'))

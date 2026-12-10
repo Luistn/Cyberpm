@@ -249,6 +249,8 @@ class Cyberpm:
         root.bind_all('<F1>', self.open_ctf_manual)
         self.window_visibility = WindowVisibility(root)
         self.refresh_ports()
+        self.result_blink_on=False
+        self.blink_results()
         if self.output_dir: self.report_btn.configure(state='normal')
         root.after(150,self.poll); root.protocol('WM_DELETE_WINDOW',self.close)
 
@@ -328,7 +330,8 @@ class Cyberpm:
         self.stop_btn=ttk.Button(actions,text='■ Parar',style='Toolbar.Stop.TButton',command=self.stop,state='disabled')
         self.stop_btn.grid(row=0,column=1,sticky='ew',padx=2,pady=3)
         ttk.Button(actions,text='Fases…',style='Toolbar.TButton',command=self.sel_phases).grid(row=0,column=2,sticky='ew',padx=2,pady=3)
-        ttk.Button(actions,text='Achados',style='Accent.TButton',command=self.open_findings).grid(row=0,column=3,sticky='ew',padx=2,pady=3)
+        self.findings_btn=ttk.Button(actions,text='Achados',style='Accent.TButton',command=self.open_findings)
+        self.findings_btn.grid(row=0,column=3,sticky='ew',padx=2,pady=3)
         self.report_btn=ttk.Button(actions,text='Relatório',command=self.open_report,state='disabled')
         self.report_btn.configure(style='Toolbar.TButton')
         self.report_btn.grid(row=0,column=4,sticky='ew',padx=2,pady=3)
@@ -611,7 +614,9 @@ class Cyberpm:
         c.columnconfigure((0,1),weight=1,uniform='tools')
         tools = [('JS & Segredos', self.open_secrets), ('Subdomínios', self.open_subdomains)]
         for column, (label, command) in enumerate(tools):
-            ttk.Button(c,text=label,command=command).grid(row=0,column=column,sticky='ew',padx=3,pady=3)
+            button=ttk.Button(c,text=label,command=command)
+            button.grid(row=0,column=column,sticky='ew',padx=3,pady=3)
+            if column==0: self.secrets_btn=button
         self.ports_btn=ttk.Button(c,text='Portas: 0',command=self.open_ports,state='disabled')
         self.ports_btn.grid(row=1,column=0,sticky='ew',padx=3,pady=3)
         ttk.Button(c,text='Limpar resultados…',command=self.clear_results).grid(row=1,column=1,sticky='ew',padx=3,pady=3)
@@ -826,6 +831,30 @@ class Cyberpm:
         short_host=host if len(host)<=18 else host[:15]+'…'
         label=f'Portas: {len(ports)} · {short_host}' if host else 'Portas: 0'
         self.ports_btn.configure(text=label,state='normal' if ports else 'disabled')
+
+    def blink_results(self):
+        """Highlight result buttons while their current inventory is nonempty."""
+        base=Path(self.output_dir) if self.output_dir else None
+        def has_lines(relative, skip=0):
+            if base is None: return False
+            try:
+                with (base/relative).open(encoding='utf-8',errors='replace') as stream:
+                    for _ in range(skip): next(stream, None)
+                    return any(line.strip() for line in stream)
+            except OSError: return False
+        findings=has_lines('achados.tsv')
+        js=any((has_lines(path, skip) for path,skip in (
+            ('29_js/manifest.tsv',0), ('29_js/endpoints.tsv',1),
+            ('29_js/segredos.tsv',1), ('18_ident/dados_sensiveis_mascarados.tsv',1))))
+        if base is not None:
+            self.refresh_ports()
+        ports='disabled' not in self.ports_btn.state()
+        self.result_blink_on=not self.result_blink_on
+        for button,available,normal in ((self.findings_btn,findings,'Accent.TButton'),
+                                        (self.secrets_btn,js,'TButton'),
+                                        (self.ports_btn,ports,'TButton')):
+            button.configure(style='ResultAlert.TButton' if available and self.result_blink_on else normal)
+        self.root.after(800,self.blink_results)
 
     def open_ports(self):
         if not self.output_dir: return
