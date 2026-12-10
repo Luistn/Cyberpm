@@ -13,11 +13,22 @@
 
 ## Interface do sistema
 
-![Arte ASCII da abertura do Cyberpm](docs/images/startup-ascii.png)
+Capturas reais da **v1.7.54 no Windows**, em sessão de demonstração sem credenciais ou varreduras. A instalação e os comandos desta documentação continuam direcionados ao Kali Linux.
 
-![Painel principal do Cyberpm no Kali Linux](docs/images/interface-real.png)
+![Painel atual do Cyberpm v1.7.54 no Windows](docs/images/painel-atual-windows.jpg)
 
-*Painel principal com a barra lateral aberta pelo botão ☰. [Veja como as imagens foram capturadas.](docs/CAPTURAS.md)*
+<details>
+<summary>Ver menu lateral, abertura e painel CTF</summary>
+
+![Menu lateral da v1.7.54 no Windows](docs/images/menu-atual-windows.jpg)
+
+![Abertura da v1.7.54 no Windows](docs/images/abertura-atual-windows.jpg)
+
+![Painel CTF da v1.7.54 no Windows](docs/images/ctf-atual-windows.jpg)
+
+</details>
+
+[Origem das capturas e galeria do Kali](docs/CAPTURAS.md) · [Referência de comandos](docs/COMANDOS.md) · [Instalação](#instalação-no-kali-linux--passo-a-passo) · [Telegram](docs/TELEGRAM.md)
 
 ## Para que serve?
 
@@ -108,7 +119,7 @@ Na interface, informe **um alvo autorizado**, escolha o modo e as fases desejada
 
 Abra o menu ☰ e clique em **CTF** para abrir a bancada. **Mostrar atalhos** exibe as opções de importação e inspeção. **Mostrar painel de ferramentas** exibe as abas de análise. **Nova tarefa…** abre outra janela com controles e resultados próprios. Use **Estudos do CTF** para acessar os exercícios.
 
-![Painel CTF com atalhos e ferramentas abertos](docs/images/ctf-real.png)
+![Painel CTF atual com atalhos e ferramentas abertos, no Windows](docs/images/ctf-atual-windows.jpg)
 
 - **Capturas** abre PCAP/PCAPNG com TShark, extrai consultas DNS, aplica filtro de exibição e reconstrói uma conversa TCP pelo índice. Há um botão para abrir o arquivo no Wireshark.
 - **Codificação** converte Base64 e hexadecimal em texto e aplica XOR com chave hexadecimal de um byte. Essas operações funcionam sem programas externos.
@@ -175,6 +186,8 @@ Nos exercícios locais, inicie primeiro o servidor do ZIP no mesmo Kali. O ender
 
 ## Comandos disponíveis
 
+Consulte a [referência organizada por tarefa](docs/COMANDOS.md), com opções conferidas na ajuda da v1.7.54.
+
 ### John the Ripper na interface
 
 Na fileira superior, clique em **John**. Selecione o executável e uma lista de palavras
@@ -222,7 +235,15 @@ cyberpm --alvo "https://exemplo.com" --completo
 cyberpm --alvo "https://exemplo.com" --profundo
 cyberpm --alvo "https://exemplo.com" --fases 1,2,3,6
 cyberpm --alvo "https://exemplo.com" --completo --obs "Auditoria autorizada"
-cyberpm --atualizar                      # verifica novas versões
+cyberpm --atualizar                      # consulta e tenta instalar a release oficial
+cyberpm --sem-verificar-atualizacao       # abre sem consultar atualizações
+cyberpm bug-bounty --nivel 2              # consulta o guia, sem iniciar varredura
+cyberpm bug-bounty --ferramentas          # mostra disponibilidade local
+cyberpm ctf --help                       # ajuda da bancada no terminal
+cyberpm --vm --help                      # opções de inspeção de evidências locais
+cyberpm exportar-sarif --help            # exportação de achados já salvos
+cyberpm revisar-exposicao --help         # revisão de capturas HTTP locais
+cyberpm --reparar-navegador              # instala/repara Playwright e Chromium
 ```
 
 Para ambientes de teste com **HTTP Basic**, há suporte a `--usuario conta_teste --pedir-senha`. A senha é solicitada sem ser mostrada no terminal. Isso **não equivale a login automático em formulários web**. Não coloque senhas em `--obs` ou em comandos compartilhados.
@@ -246,7 +267,7 @@ A integração é opcional. O tutorial completo está em **[docs/TELEGRAM.md](do
 
 As versões oficiais são publicadas em: **https://github.com/Luistn/Cyberpm/releases**.
 
-Ao executar `cyberpm`, o programa consulta o GitHub e tenta instalar automaticamente as atualizações oficiais antes de abrir a interface. Use `cyberpm --sem-verificar-atualizacao` para abrir sem consultar o GitHub, ou `cyberpm --atualizar` para atualizar manualmente. A instalação requer um clone Git na branch `main`, com o remoto oficial. O atualizador preserva as configurações em `~/.config/cyberpm` e os resultados em `cyberpm-out`.
+Ao executar `cyberpm`, o programa consulta o GitHub e tenta instalar automaticamente as atualizações oficiais antes de abrir a interface. Use `cyberpm --sem-verificar-atualizacao` para abrir sem consultar o GitHub, ou `cyberpm --atualizar` para atualizar manualmente. A instalação requer um clone Git na branch `main`, com o remoto oficial. O atualizador preserva as configurações em `~/.config/cyberpm`. Sem saída personalizada, as novas execuções usam `~/.local/share/cyberpm/out` (ou `$XDG_DATA_HOME/cyberpm/out`); instalações antigas podem manter resultados em `cyberpm-out`.
 
 Para que a verificação funcione, o arquivo `update_config.json` do projeto deve conter:
 
