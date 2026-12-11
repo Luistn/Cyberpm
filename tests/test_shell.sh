@@ -67,7 +67,7 @@ phase_10 > "$OUT/cves.log"
 grep -q 'Vulnx fixture' "$OUT/10_cves/vulnx.stdout"
 grep -q 'CVE-2025-12345' "$OUT/cves.log"
 [[ $(wc -l < "$OUT/10_cves/ids.txt") == 1 ]]
-grep -q $'INFORMATIVO.*CVE potencial.*CVE-2025-12345' "$FIND_FILE"
+grep -q 'CVE-2025-12345' "$OUT/10_cves/cves.txt"
 PHASE_LIST='20 27 28'; choose_phases
 [[ "${SELECTED[*]}" == '27 28 20' ]]
 PHASE_LIST='27'; choose_phases
