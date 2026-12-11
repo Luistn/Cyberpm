@@ -9,6 +9,130 @@ from findings_view import organize, group_for, observation_evidence
 
 
 class FindingsViewTests(unittest.TestCase):
+    def test_badge_counts_unique_collection_rows_including_information(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory) / "example.invalid"
+            (base / "01_recon").mkdir(parents=True)
+            (base / "04_crawl").mkdir()
+            (base / "07_params").mkdir()
+            (base / "01_recon/dominio_dados.json").write_text(
+                json.dumps(
+                    {
+                        "alvo": "example.invalid",
+                        "campos": {
+                            "Nome do titular": "Organização de teste",
+                            "Titular / organização": "Organização de teste",
+                            "DNS A": "192.0.2.1",
+                            "IPs públicos": "192.0.2.1",
+                        },
+                    }
+                )
+            )
+            (base / "04_crawl/urls.txt").write_text(
+                "https://example.invalid/\nhttps://example.invalid:443/#top\nhttps://example.invalid/style.css\n"
+            )
+            (base / "07_params/com_param.txt").write_text("https://example.invalid/\n")
+            app = Cyberpm.__new__(Cyberpm)
+            app.output_dir = str(base)
+            counts = []
+            banners = []
+            app.alert_count = SimpleNamespace(set=counts.append)
+            app.alert_banner = SimpleNamespace(set=banners.append)
+            app.sync_findings()
+            app.sync_findings()
+            self.assertEqual(counts, ["3", "3"])
+            self.assertIn("0 vulnerabilidades confirmadas", banners[-1])
+
+    def test_saved_api_responses_keep_status_attached_to_method(self):
+        target = "example.invalid"
+        url = "https://example.invalid/api/items"
+        rows = organize(
+            [
+                ("INFORMATIVO", target, "Resultado de API", f"{method} {url} · HTTP {status}", "results.tsv")
+                for method, status in [("GET", 200), ("PUT", 403), ("DELETE", 405)]
+            ],
+            target,
+        )
+        self.assertEqual(len(rows), 1)
+        self.assertIn("GET HTTP 200", rows[0][3])
+        self.assertIn("PUT HTTP 403", rows[0][3])
+        self.assertIn("DELETE HTTP 405", rows[0][3])
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "api_resultados.tsv"
+            path.write_text("url\tmethod\tstatus\n")
+            path.with_suffix(".json").write_text(
+                json.dumps(
+                    [
+                        {
+                            "url": url,
+                            "method": "GET",
+                            "status": 200,
+                            "content_type": "application/json",
+                            "structure": "JSON objeto: 2 campos",
+                        },
+                        {"url": url, "method": "PUT", "status": 403},
+                        {"url": "https://foreign.invalid/api", "method": "DELETE", "status": 200},
+                    ]
+                )
+            )
+            evidence = observation_evidence(path, rows[0][3])
+            self.assertIn("Método: GET", evidence)
+            self.assertIn("HTTP: 403", evidence)
+            self.assertIn("application/json", evidence)
+            self.assertIn("não armazenado", evidence)
+            self.assertNotIn("foreign.invalid", evidence)
+
+    def test_static_assets_filtered_and_default_ports_deduplicated(self):
+        target = "example.invalid"
+        values = [
+            "https://example.invalid",
+            "https://example.invalid:443/",
+            "https://example.invalid/#section",
+            "https://example.invalid/styles.CSS?v=2",
+            "https://example.invalid/styles%2Ecss",
+            "https://example.invalid/app.js",
+            "https://example.invalid/font.woff2",
+            "https://example.invalid/logo.png",
+            "https://example.invalid/page?id=1",
+            "https://example.invalid/page?id=2",
+        ]
+        rows = organize(
+            [("INFORMATIVO", target, "URLs", url, f"file-{index}") for index, url in enumerate(values)], target
+        )
+        self.assertEqual(
+            [row[3] for row in rows],
+            ["https://example.invalid/", "https://example.invalid/page?id=1", "https://example.invalid/page?id=2"],
+        )
+        self.assertEqual(len(rows[0][4].splitlines()), 3)
+
+    def test_whois_single_record_and_deduplicated_fields_in_evidence(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "dominio_dados.json"
+            fields = {
+                "Nome do titular": "Organização de teste",
+                "Titular / organização": "Organização de teste",
+                "E-mail administrativo": "admin@example.invalid",
+                "E-mail técnico": "admin@example.invalid",
+                "Endereço": "Rua de teste",
+                "DNS TXT": "unrelated verification token",
+                "RDAP": "Consulta concluída",
+            }
+            path.write_text(json.dumps({"alvo": "example.invalid", "campos": fields}))
+            rows = organize(
+                [
+                    ("INFORMATIVO", "example.invalid", "Registro do domínio / DNS", f"{label}: {value}", str(path))
+                    for label, value in fields.items()
+                ],
+                "example.invalid",
+            )
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0][2], "WHOIS / RDAP")
+            evidence = observation_evidence(path, rows[0][3])
+            self.assertEqual(evidence.count("Organização de teste"), 1)
+            self.assertEqual(evidence.count("admin@example.invalid"), 1)
+            self.assertIn("Rua de teste", evidence)
+            self.assertNotIn("DNS TXT", evidence)
+
     def test_saved_cve_rce_and_other_vulnerabilities_share_pending_group(self):
         with tempfile.TemporaryDirectory() as directory:
             base = Path(directory) / "example.invalid"
@@ -68,7 +192,7 @@ class FindingsViewTests(unittest.TestCase):
                 detail = app.detail.get("1.0", "end")
                 self.assertIn("Linha 1: https://example.invalid/page", detail)
                 self.assertNotIn("foreign.invalid", detail)
-                self.assertEqual(app.alert_count.get(), "0")
+                self.assertEqual(app.alert_count.get(), "1")
         finally:
             root.destroy()
 
@@ -119,8 +243,8 @@ class FindingsViewTests(unittest.TestCase):
             ],
             target,
         )
-        self.assertEqual(len(rows), 3)
-        self.assertTrue(all(group_for(row[2]) == "Informações e evidências" for row in rows))
+        self.assertEqual(len(rows), 2)
+        self.assertTrue(all(group_for(row[2]) == "Informações do alvo" for row in rows))
         self.assertTrue(all(target in row[3] for row in rows))
 
     def test_concrete_evidence_contains_only_matching_record(self):
@@ -133,7 +257,7 @@ class FindingsViewTests(unittest.TestCase):
             self.assertNotIn("foreign", result)
             self.assertIn("Nenhum trecho", observation_evidence(path, "absent"))
 
-    def test_only_structured_confirmed_records_increment_badge(self):
+    def test_collection_badge_keeps_confirmed_count_distinct(self):
         with tempfile.TemporaryDirectory() as directory:
             base = Path(directory) / "example.invalid"
             (base / "reports").mkdir(parents=True)
@@ -164,7 +288,7 @@ class FindingsViewTests(unittest.TestCase):
             counts = []
             app.alert_count = SimpleNamespace(set=counts.append)
             app.sync_findings()
-            self.assertEqual(counts, ["1"])
+            self.assertEqual(counts, ["2"])
             rows = collected_findings(base)
             self.assertEqual(len(rows), 2)
             self.assertEqual(sum(group_for(row[2]) == "Achados confirmados" for row in rows), 1)

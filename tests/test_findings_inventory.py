@@ -27,18 +27,18 @@ class FindingsInventoryTests(unittest.TestCase):
             app.insert_finding = lambda *row: visible.append(row)
             app.sync_findings()
             self.assertEqual(len(visible), 1)
-            self.assertEqual(counts[-1], '0')
+            self.assertEqual(counts[-1], '1')
             (base / '04_crawl/urls.txt').write_text(url + '\nhttps://example.invalid/new\n')
             app.sync_findings()
             self.assertEqual(len(visible), 2)
-            self.assertEqual(counts[-1], '0')
+            self.assertEqual(counts[-1], '2')
             app.sync_findings(force=True)
             self.assertEqual(len(visible), 2)
             (base / '04_crawl/urls.txt').write_text('')
             app.sync_findings()
             self.assertEqual(len(visible), 1)
 
-    def test_saved_services_technologies_and_identifiers(self):
+    def test_other_inventory_is_grouped_by_type(self):
         with tempfile.TemporaryDirectory() as directory:
             base = Path(directory) / "example.invalid"
             base.mkdir()
@@ -49,8 +49,8 @@ class FindingsInventoryTests(unittest.TestCase):
             (base / '03_tech/whatweb.txt').write_text('https://example.invalid [200 OK] HTML5\n')
             (base / '18_ident/dados_sensiveis_mascarados.tsv').write_text(
                 'Tipo\tValor\tArquivo\nEMAIL\tadmin@example.invalid\tindex.html\n')
-            self.assertEqual({row[2] for row in collected_findings(base)}, {
-                'Portas e serviços', 'Tecnologias / WAF', 'Identificadores'})
+            self.assertEqual({row[2] for row in collected_findings(base)}, {'Portas e serviços','Tecnologias / WAF','Identificadores'})
+            self.assertTrue((base / '02_portas/portas.json').is_file())
 
     def test_timestamped_output_uses_target_and_counts_without_open_window(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -74,7 +74,7 @@ class FindingsInventoryTests(unittest.TestCase):
             app.alert_count = SimpleNamespace(set=counts.append)
             app.sync_findings(inventory=True)
             app.sync_findings(inventory=True)
-            self.assertEqual(counts, ['0', '0'])
+            self.assertEqual(counts, ['3', '3'])
 
     def test_collected_resources_appear_without_vulnerability_rows(self):
         with tempfile.TemporaryDirectory() as directory:

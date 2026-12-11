@@ -26,12 +26,12 @@ class FindingExplanationTests(unittest.TestCase):
             app.sync_findings(inventory=True)
             calls = app.ftree.insert.call_args_list
             groups = [call.kwargs['text'] for call in calls if 'text' in call.kwargs]
-            self.assertEqual(groups, ['APIs (2)', 'Informações e evidências (1)'])
+            self.assertEqual(groups, ['APIs (2)', 'Informações do alvo (1)'])
             rows = [call.kwargs['values'] for call in calls if 'text' not in call.kwargs]
             self.assertEqual(rows, [
                 ('INFORMATIVO', 'APIs', 'https://example.invalid/api/items · GET'),
                 ('INFORMATIVO', 'APIs', 'https://example.invalid/openapi.json'),
-                ('INFORMATIVO', 'Subdomínios', 'api.example.invalid'),
+                ('INFORMATIVO', 'Subdomínios', 'Subdomínios de example.invalid · 1 registros únicos'),
             ])
 
     def test_sqli_is_conditional_and_has_remediation(self):

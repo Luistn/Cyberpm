@@ -29,7 +29,8 @@ from urllib.request import build_opener
 from api_probe import NoRedirect, probe
 from endpoint_inventory import is_static_asset
 from tool_results import imported_rows, summary as tool_summary, target_for
-from findings_view import organize as organize_findings, group_for, GROUPS, observation_evidence, scoped_url as view_scoped_url, saved_vulnerabilities
+from findings_view import organize as organize_findings, group_for, GROUPS, observation_evidence, scoped_url as view_scoped_url, saved_vulnerabilities, information_evidence
+from ui.inventory_notifications import send_collection
 
 ROOT = Path(__file__).resolve().parent
 from update_checker import display_version
@@ -403,7 +404,7 @@ class Cyberpm:
         self.status_chip=tk.Label(head,textvariable=self.status,bg=PANEL2,fg=MUTED,font=(self.F,9),padx=10,pady=3)
         self.status_chip.pack(side='left',padx=16)
         tk.Label(head,textvariable=self.alert_count,bg=BG,fg=ORANGE,font=(self.F,12,'bold')).pack(side='right',padx=(6,0))
-        tk.Label(head,text='confirmados',bg=BG,fg=MUTED,font=(self.F,9)).pack(side='right',padx=(0,14))
+        tk.Label(head,text='achados',bg=BG,fg=MUTED,font=(self.F,9)).pack(side='right',padx=(0,14))
         tk.Label(head,textvariable=self.elapsed,bg=BG,fg=FG,font=(self.F,11,'bold')).pack(side='right',padx=(0,14))
 
         actions=tk.Frame(self.content_frame,bg=BG)
@@ -931,7 +932,7 @@ class Cyberpm:
                     return any(line.strip() for line in stream)
             except OSError: return False
         self.sync_findings()
-        findings=base is not None and any(group_for(row[2]) in ('Achados confirmados','A validar') for row in collected_findings(base))
+        findings=base is not None and bool(collected_findings(base))
         js=any((has_lines(path, skip) for path,skip in (
             ('29_js/manifest.tsv',0), ('29_js/endpoints.tsv',1),
             ('29_js/segredos.tsv',1), ('18_ident/dados_sensiveis_mascarados.tsv',1))))
@@ -1906,6 +1907,7 @@ class Cyberpm:
         n=int(value); self.finished_phases.add(n); self.current_phase=None
         if n==2: self.refresh_ports()
         self.sync_findings(inventory=True)
+        self.notify_collection_telegram()
         if n in (6,27): self.secrets_refresh()
         code=self.phase_codes.get(n)
         if n in self.phase_rows: self.tree.set(self.phase_rows[n],'s','Pulada pelo usuário' if n in getattr(self,'skipped_by_user',set()) else 'Executada' if code==0 else 'Parcial — tempo limite' if self.phase_timed_out(n) else 'Não executada' if code==3 else 'Parcial — crt.sh' if n==1 and code==4 else 'Sem status' if code is None else f'Falha/parcial ({code})')
@@ -1925,6 +1927,7 @@ class Cyberpm:
 
     def on_done(self,code):
         if not self.running: return
+        self.notify_collection_telegram()
         self.running=False; self.start_btn.configure(state='normal'); self.stop_btn.configure(state='disabled')
         self.refresh_ports()
         stopped=self.stop_requested
@@ -2377,9 +2380,9 @@ dl{margin:12px 0}dt{font-weight:700}dd{margin:2px 0 12px}
         total=len(rows)
         confirmed=sum(group_for(row[2])=='Achados confirmados' for row in rows)
         pending=sum(group_for(row[2])=='A validar' for row in rows)
-        if hasattr(self,'alert_count'): self.alert_count.set(str(confirmed))
+        if hasattr(self,'alert_count'): self.alert_count.set(str(total))
         if hasattr(self,'alert_banner'):
-            self.alert_banner.set(f'{confirmed} confirmados · {pending} a validar · {total-confirmed-pending} informações e recursos')
+            self.alert_banner.set(f'{total} achados de coleta · {confirmed} vulnerabilidades confirmadas · {pending} a validar')
         if not hasattr(self,'ftree') or not self.ftree.winfo_exists(): return
         snapshot=(str(base),tuple(rows))
         if not force and getattr(self,'_findings_snapshot',None)==snapshot: return
@@ -2412,8 +2415,11 @@ dl{margin:12px 0}dt{font-weight:700}dd{margin:2px 0 12px}
         self.detail.delete('1.0','end')
         if group_for(cat) not in ('Achados confirmados','A validar'):
             self.detail.insert('end',f'ALVO: {target_for(Path(self.output_dir))}\nGRUPO: {group_for(cat)}\nINFORMAÇÃO: {msg}\n\nEVIDÊNCIAS DA COLETA\n')
-            for path in evid.splitlines():
-                self.detail.insert('end',f'\nArquivo: {path}\n'+self.observation_evidence(path,msg)+'\n')
+            if group_for(cat)=='Informações do alvo':
+                self.detail.insert('end',information_evidence(evid.splitlines(),msg,target_for(Path(self.output_dir))))
+            else:
+                for path in evid.splitlines():
+                    self.detail.insert('end',f'\nArquivo: {path}\n'+self.observation_evidence(path,msg)+'\n')
             return
         item=finding_explanation(sev,cat,msg,evid)
         status,explanation=item['status'],item['reason']
@@ -2427,6 +2433,18 @@ dl{margin:12px 0}dt{font-weight:700}dd{margin:2px 0 12px}
 
     def observation_evidence(self,path,message):
         return observation_evidence(path,message)
+
+    def notify_collection_telegram(self):
+        if not getattr(self,'running',False) or not getattr(self,'output_dir',None): return
+        if not hasattr(self,'tg_enabled') or not self.tg_enabled.get(): return
+        token=self.tg_token.get().strip(); chat=self.tg_chat.get().strip()
+        if not token or not chat: return
+        base=Path(self.output_dir); rows=collected_findings(base)
+        def worker():
+            delivered,failed=send_collection(base,rows,token,chat,telegram_client.enviar)
+            if delivered or failed:
+                self.events.put(('line',f'[TG] Coleta: {delivered} mensagem(ns) enviada(s); {failed} pendência(s).'))
+        threading.Thread(target=worker,daemon=True).start()
 
     def preview(self,path):
         if not path: return '(sem arquivo)'
