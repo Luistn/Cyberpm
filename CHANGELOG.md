@@ -1,3 +1,15 @@
+## v1.7.56
+
+- Achados inclui informações disponíveis de registro do domínio, titular, contatos, DNS, IPs, portas, serviços, tecnologias e identificadores coletados.
+- Corrigido o filtro de subdomínios em pastas de execução com data e hora.
+- Lista, contador e destaque do botão compartilham registros sem duplicatas por categoria e descrição; a janela aberta acompanha alterações.
+- Detalhes das fases e relatórios incluem diagnóstico por ferramenta: ausência, falha, tempo limite, término não registrado e execução sem resultados.
+- Importação offline de saídas de subfinder, assetfinder, gau, waybackurls, katana, waymore, WhatWeb e HTTPX com arquivo de origem.
+- Leitores de HTTPX aceitam status_code e status-code; formatos inesperados e registros fora do escopo são rejeitados sem interromper a leitura.
+- Contagens por ferramenta: registros de saída, aproveitados, duplicados e rejeitados nos adaptadores suportados. Para outros formatos, o aproveitamento é informado como não aferido.
+- Falhas HTTP do crt.sh aparecem como cobertura parcial de certificados.
+- Nenhuma ferramenta adicional instalada. Verificação local: 49 testes aprovados.
+
 ## v1.7.55
 
 - Achados inclui URLs coletadas, URLs com parâmetros, páginas de login e endpoints JavaScript como inventário informativo.

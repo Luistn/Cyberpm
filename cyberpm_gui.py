@@ -28,6 +28,7 @@ from urllib.parse import urlparse, urljoin
 from urllib.request import build_opener
 from api_probe import NoRedirect, probe
 from endpoint_inventory import is_static_asset
+from tool_results import imported_rows, summary as tool_summary
 
 ROOT = Path(__file__).resolve().parent
 from update_checker import display_version
@@ -102,9 +103,46 @@ def findings_inventory(base):
         except OSError:
             return []
 
+    domain_path = '01_recon/dominio_dados.json'
+    try:
+        domain = json.loads('\n'.join(lines(domain_path)))
+        if not isinstance(domain, dict): domain = {}
+    except (ValueError, TypeError):
+        domain = {}
+    target = domain.get('alvo') or re.sub(r'_\d{8}T\d{6}Z_\d+$', '', base.name)
     subdomains = '01_recon/subs.txt'
-    for host in scoped_subdomains(lines(subdomains), base.name):
+    for host in scoped_subdomains(lines(subdomains), target):
         yield 'Subdomínios', host, base / subdomains
+    if target.lower() in {line.strip().lower() for line in lines(subdomains)}:
+        yield 'Domínio', target, base / subdomains
+    fields = domain.get('campos', {})
+    if isinstance(fields, dict):
+        for label, value in fields.items():
+            value = str(value or '').strip()
+            if not value or value.lower().startswith(('não divulgado', 'não encontrado', 'não informado')):
+                continue
+            yield 'Registro do domínio / DNS', f'{label}: {value}', base / domain_path
+
+    ports_path = '02_portas/portas.json'
+    try:
+        ports = json.loads('\n'.join(lines(ports_path)))
+        for row in ports.get('ports', []):
+            if isinstance(row, dict) and type(row.get('port')) is int:
+                yield 'Portas e serviços', f'{row["port"]}/tcp · {row.get("service") or "serviço não identificado"}', base / ports_path
+    except (ValueError, TypeError, AttributeError):
+        pass
+
+    for relative in ('03_tech/waf.txt', '03_tech/tech.txt'):
+        for value in dict.fromkeys(line.strip() for line in lines(relative) if line.strip()):
+            value = re.sub(r'\x1b\[[0-9;]*m', '', value)
+            yield 'Tecnologias / WAF', value, base / relative
+
+    yield from imported_rows(base)
+
+    identifiers = '18_ident/dados_sensiveis_mascarados.tsv'
+    for row in csv.DictReader(lines(identifiers), delimiter='\t'):
+        if row.get('Tipo') and row.get('Valor'):
+            yield 'Identificadores', f'{row["Tipo"]}: {row["Valor"]} · {row.get("Arquivo", "")}', base / identifiers
 
     for relative, category in (('04_crawl/urls.txt', 'URLs'),
                                ('07_params/com_param.txt', 'URLs com parâmetros'),
@@ -150,6 +188,23 @@ def findings_inventory(base):
         if assessment := row.get('assessment'):
             parts.append(assessment)
         yield 'Resultado de API', ' · '.join(parts), base / results
+
+def collected_findings(base):
+    """One offline snapshot shared by the list, counter and button."""
+    rows = {}
+    try:
+        lines = (base / 'achados.tsv').read_text(encoding='utf-8', errors='replace').splitlines()
+    except OSError:
+        lines = []
+    for line in lines:
+        parts = line.split('\t')
+        if len(parts) >= 5:
+            row = tuple(parts[:5])
+            rows.setdefault((row[2], row[3]), row)
+    for category, message, evidence in findings_inventory(base):
+        rows.setdefault((category, message), ('INFORMATIVO', base.name, category, message, str(evidence)))
+    return list(rows.values())
+
 
 def finding_explanation(sev, cat, msg, evidence=''):
     status, reason = classification(sev, cat, msg, evidence)
@@ -855,7 +910,8 @@ class Cyberpm:
                     for _ in range(skip): next(stream, None)
                     return any(line.strip() for line in stream)
             except OSError: return False
-        findings=has_lines('achados.tsv') or (base is not None and next(findings_inventory(base), None) is not None)
+        self.sync_findings()
+        findings=base is not None and bool(collected_findings(base))
         js=any((has_lines(path, skip) for path,skip in (
             ('29_js/manifest.tsv',0), ('29_js/endpoints.tsv',1),
             ('29_js/segredos.tsv',1), ('18_ident/dados_sensiveis_mascarados.tsv',1))))
@@ -1266,6 +1322,7 @@ class Cyberpm:
     @classmethod
     def read_phase_data(cls, base, n, limit):
         folder,names=cls.PHASE_FILES.get(n,('',[]))
+        diagnostic=tool_summary(base,folder) if folder else ''
         base=base/folder
         output=[]
         for name in names:
@@ -1275,6 +1332,10 @@ class Cyberpm:
                 lines=path.read_text(encoding='utf-8',errors='replace').splitlines()
                 output.append((name,len(lines),'\n'.join(lines if limit is None else lines[:limit])))
             except OSError: pass
+        if diagnostic:
+            diagnostic_lines=diagnostic.splitlines()
+            output.append(('Diagnóstico das ferramentas',len(diagnostic_lines),
+                           '\n'.join(diagnostic_lines if limit is None else diagnostic_lines[:limit])))
         return output
 
     def open_phase_detail(self,_event=None):
@@ -1840,7 +1901,6 @@ class Cyberpm:
         self.progress_text.set(f'Fase 6 — JavaScript {value} | {summary}')
 
     def _ev_finding(self, value):
-        self.alert_count.set(str(int(self.alert_count.get())+1))
         self.sync_findings()
 
     def on_done(self,code):
@@ -2291,24 +2351,23 @@ dl{margin:12px 0}dt{font-weight:700}dd{margin:2px 0 12px}
         self.sync_findings(force=True)
 
     def sync_findings(self,force=False,inventory=False):
-        if not getattr(self,'output_dir',None) or not hasattr(self,'ftree') or not self.ftree.winfo_exists(): return
+        if not getattr(self,'output_dir',None): return
         base=Path(self.output_dir)
-        f=base/'achados.tsv'
-        try: lines=f.read_text(errors='ignore').splitlines()
-        except OSError: lines=[]
-        if force or len(lines)<self.seen_findings:
-            self.ftree.delete(*self.ftree.get_children()); self.find_rows={}; self.seen_findings=0
-            inventory=True
-        for line in lines[self.seen_findings:]:
-            p=line.split('\t')
-            if len(p)<5: continue
-            self.insert_finding(*p[:5])
-        self.seen_findings=len(lines)
-        if inventory:
-            for cat,msg,evid in findings_inventory(base):
-                key=(cat,msg)
-                if key not in self.find_rows:
-                    self.find_rows[key]=self.insert_finding('INFORMATIVO',base.name,cat,msg,str(evid))
+        rows=collected_findings(base)
+        total=len(rows)
+        inventory_count=sum(row[0]=='INFORMATIVO' for row in rows)
+        if hasattr(self,'alert_count'): self.alert_count.set(str(total))
+        if hasattr(self,'alert_banner'):
+            self.alert_banner.set(f'{total} registros em Achados · {inventory_count} informativos' if total else 'Sem achados ainda')
+        if not hasattr(self,'ftree') or not self.ftree.winfo_exists(): return
+        snapshot=(str(base),tuple(rows))
+        if not force and getattr(self,'_findings_snapshot',None)==snapshot: return
+        self.ftree.delete(*self.ftree.get_children())
+        self.find_rows={}
+        for row in rows:
+            self.insert_finding(*row)
+        self.seen_findings=len(rows)
+        self._findings_snapshot=snapshot
 
     def insert_finding(self,sev,asset,cat,msg,evid):
         node=self.find_rows.get(asset)

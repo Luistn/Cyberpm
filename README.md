@@ -7,7 +7,7 @@
 **Ferramenta de apoio à auditoria de segurança de aplicações web para Kali Linux**, com interface gráfica, execução pelo terminal, reconhecimento de domínios, inventário técnico, acompanhamento das fases, relatórios HTML e integração opcional com Telegram.
 
 **Repositório oficial:** https://github.com/Luistn/Cyberpm
-**Versão:** [1.7.55](docs/releases/v1.7.55.md) — correção do inventário em Achados. Consulte também [VERSION](VERSION).
+**Versão:** [1.7.56](docs/releases/v1.7.56.md) — inventário completo e diagnóstico das ferramentas. Consulte também [VERSION](VERSION).
 
 > **Uso autorizado:** execute verificações ativas somente em sistemas próprios ou com autorização expressa. URLs de terceiros identificadas durante a coleta, como CDNs e redes sociais, não passam automaticamente a integrar o escopo autorizado. Um alerta automatizado não comprova, por si só, uma vulnerabilidade.
 
