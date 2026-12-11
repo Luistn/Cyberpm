@@ -1,3 +1,10 @@
+## v1.7.55
+
+- Achados inclui URLs coletadas, URLs com parâmetros, páginas de login e endpoints JavaScript como inventário informativo.
+- O inventário de achados é atualizado ao finalizar cada fase, incluindo subdomínios e APIs.
+- O botão Achados destaca resultados de inventário mesmo sem registros em achados.tsv.
+- Validação: 18 testes de inventário, interface, relatórios e explicações aprovados.
+
 ## v1.7.54
 
 - Os botões Achados, JS & Segredos e Portas piscam quando há resultados disponíveis.

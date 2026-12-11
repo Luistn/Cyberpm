@@ -106,6 +106,19 @@ def findings_inventory(base):
     for host in scoped_subdomains(lines(subdomains), base.name):
         yield 'Subdomínios', host, base / subdomains
 
+    for relative, category in (('04_crawl/urls.txt', 'URLs'),
+                               ('07_params/com_param.txt', 'URLs com parâmetros'),
+                               ('17_logins/logins.txt', 'Páginas de login')):
+        for url in dict.fromkeys(line.strip() for line in lines(relative) if line.strip()):
+            if urlparse(url).scheme in ('http', 'https') and urlparse(url).netloc:
+                yield category, url, base / relative
+
+    endpoints = '29_js/endpoints.tsv'
+    for row in csv.DictReader(lines(endpoints), delimiter='\t'):
+        url = row.get('Endpoint')
+        if url and not is_static_asset(url):
+            yield 'Inventário de endpoints JS', f'{url} · método {row.get("Metodo") or "UNKNOWN"}', base / endpoints
+
     documents = '06_api/apis.txt'
     for url in dict.fromkeys(line.strip() for line in lines(documents) if line.strip()):
         yield 'Inventário de API', f'Documentação API · {url}', base / documents
@@ -842,7 +855,7 @@ class Cyberpm:
                     for _ in range(skip): next(stream, None)
                     return any(line.strip() for line in stream)
             except OSError: return False
-        findings=has_lines('achados.tsv')
+        findings=has_lines('achados.tsv') or (base is not None and next(findings_inventory(base), None) is not None)
         js=any((has_lines(path, skip) for path,skip in (
             ('29_js/manifest.tsv',0), ('29_js/endpoints.tsv',1),
             ('29_js/segredos.tsv',1), ('18_ident/dados_sensiveis_mascarados.tsv',1))))
@@ -1811,7 +1824,7 @@ class Cyberpm:
             return
         n=int(value); self.finished_phases.add(n); self.current_phase=None
         if n==2: self.refresh_ports()
-        if n in (1,7): self.sync_findings(inventory=True)
+        self.sync_findings(inventory=True)
         if n in (6,27): self.secrets_refresh()
         code=self.phase_codes.get(n)
         if n in self.phase_rows: self.tree.set(self.phase_rows[n],'s','Pulada pelo usuário' if n in getattr(self,'skipped_by_user',set()) else 'Executada' if code==0 else 'Parcial — tempo limite' if self.phase_timed_out(n) else 'Não executada' if code==3 else 'Parcial — crt.sh' if n==1 and code==4 else 'Sem status' if code is None else f'Falha/parcial ({code})')
@@ -2278,7 +2291,7 @@ dl{margin:12px 0}dt{font-weight:700}dd{margin:2px 0 12px}
         self.sync_findings(force=True)
 
     def sync_findings(self,force=False,inventory=False):
-        if not self.output_dir or not hasattr(self,'ftree') or not self.ftree.winfo_exists(): return
+        if not getattr(self,'output_dir',None) or not hasattr(self,'ftree') or not self.ftree.winfo_exists(): return
         base=Path(self.output_dir)
         f=base/'achados.tsv'
         try: lines=f.read_text(errors='ignore').splitlines()
