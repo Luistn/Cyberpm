@@ -18,7 +18,7 @@ def display_version(base):
     try:
         info = json.loads((base / 'version_info.json').read_text(encoding='utf-8'))
         value = info.get('display_version', '')
-        if info.get('release_version') == release and isinstance(value, str) and re.fullmatch(r'\d+\.\d+(?:\.\d+)?', value):
+        if info.get('release_version') == release and isinstance(value, str) and re.fullmatch(r'\d+(?:\.\d+){0,2}', value):
             return value
     except (OSError, ValueError, AttributeError):
         pass

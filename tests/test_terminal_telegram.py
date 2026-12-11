@@ -29,7 +29,7 @@ def test_alvo_notifies_and_preserves_scan_exit_code():
 
 
 def test_vm_alias_notifies_for_each_finding_and_completion(tmp_path):
-    (tmp_path / 'evidence.txt').write_text('CTF{fixture_alpha}\nCTF{fixture_beta}\n')
+    (tmp_path / 'evidence.txt').write_bytes(b'CTF{fixture_alpha}\nCTF{fixture_beta}\n')
     with patch.object(sys, 'argv', ['cyberpm', '--vm', str(tmp_path), '--prefixo', 'CTF']), \
             patch('ctf_cli.notify_terminal') as notify:
         assert runpy.run_path(str(CLI))['main']() == 0

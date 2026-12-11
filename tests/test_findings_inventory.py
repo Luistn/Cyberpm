@@ -10,12 +10,14 @@ from cyberpm_gui import Cyberpm, findings_inventory, collected_findings
 class FindingsInventoryTests(unittest.TestCase):
     def test_shared_snapshot_refreshes_open_list_and_removes_duplicates(self):
         with tempfile.TemporaryDirectory() as directory:
-            base = Path(directory)
+            base = Path(directory) / "example.invalid"
+            base.mkdir()
             (base / '04_crawl').mkdir()
             url = 'https://example.invalid/page'
             (base / '04_crawl/urls.txt').write_text(url + '\n')
             record = f'INFORMATIVO\texample.invalid\tURLs\t{url}\tevidence.txt\n'
             (base / 'achados.tsv').write_text(record * 2)
+            (base / 'evidence.txt').write_text(url)
             app = Cyberpm.__new__(Cyberpm)
             app.output_dir = str(base)
             visible, counts = [], []
@@ -25,11 +27,11 @@ class FindingsInventoryTests(unittest.TestCase):
             app.insert_finding = lambda *row: visible.append(row)
             app.sync_findings()
             self.assertEqual(len(visible), 1)
-            self.assertEqual(counts[-1], '1')
+            self.assertEqual(counts[-1], '0')
             (base / '04_crawl/urls.txt').write_text(url + '\nhttps://example.invalid/new\n')
             app.sync_findings()
             self.assertEqual(len(visible), 2)
-            self.assertEqual(counts[-1], '2')
+            self.assertEqual(counts[-1], '0')
             app.sync_findings(force=True)
             self.assertEqual(len(visible), 2)
             (base / '04_crawl/urls.txt').write_text('')
@@ -38,7 +40,8 @@ class FindingsInventoryTests(unittest.TestCase):
 
     def test_saved_services_technologies_and_identifiers(self):
         with tempfile.TemporaryDirectory() as directory:
-            base = Path(directory)
+            base = Path(directory) / "example.invalid"
+            base.mkdir()
             for folder in ('02_portas', '03_tech', '18_ident'):
                 (base / folder).mkdir()
             (base / '02_portas/portas.json').write_text(json.dumps({
@@ -71,7 +74,7 @@ class FindingsInventoryTests(unittest.TestCase):
             app.alert_count = SimpleNamespace(set=counts.append)
             app.sync_findings(inventory=True)
             app.sync_findings(inventory=True)
-            self.assertEqual(counts, ['7', '7'])
+            self.assertEqual(counts, ['0', '0'])
 
     def test_collected_resources_appear_without_vulnerability_rows(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -102,5 +105,5 @@ class FindingsInventoryTests(unittest.TestCase):
             app.insert_finding = lambda *args: inserted.append(args) or str(len(inserted))
             app.sync_findings(inventory=True)
             app.sync_findings(inventory=True)
-            self.assertEqual(len(inserted), 6)
+            self.assertEqual(len(inserted), 5)
             self.assertTrue(all(row[0] == 'INFORMATIVO' for row in inserted))

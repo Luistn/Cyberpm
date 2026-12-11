@@ -9,12 +9,21 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from update_checker import check_updates, latest_release, install_release
+from update_checker import check_updates, latest_release, install_release, display_version
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
 class StartupUpdateTests(unittest.TestCase):
+    def test_public_major_version_preserves_technical_release_order(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base=Path(directory)
+            (base/'VERSION').write_text('1.7.57')
+            (base/'version_info.json').write_text(json.dumps({'release_version':'1.7.57','display_version':'1'}))
+            self.assertEqual(display_version(base),'1')
+            (base/'VERSION').write_text('1.7.58')
+            self.assertEqual(display_version(base),'1.7.58')
+
     def test_api_accepts_two_component_release(self):
         with patch('update_checker.urllib.request.urlopen', return_value=io.BytesIO(b'{"tag_name":"v1.2"}')):
             self.assertEqual(latest_release(), 'v1.2')

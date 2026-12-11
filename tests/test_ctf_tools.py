@@ -1,6 +1,7 @@
 import base64
 import io
 import json
+import os
 from pathlib import Path
 import queue
 import tempfile
@@ -42,7 +43,8 @@ class CtfToolsTests(unittest.TestCase):
             save_ctf_api_key('fake-test-key')
             self.assertEqual(load_ctf_api_key(), 'fake-test-key')
             path = Path(directory) / 'cyberpm' / 'ctf-api-key'
-            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            if os.name != 'nt':
+                self.assertEqual(path.stat().st_mode & 0o777, 0o600)
             save_ctf_api_key('')
             self.assertEqual(load_ctf_api_key(), '')
 

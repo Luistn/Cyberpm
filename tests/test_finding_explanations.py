@@ -21,14 +21,17 @@ class FindingExplanationTests(unittest.TestCase):
             app.output_dir = str(base)
             app.ftree = Mock()
             app.ftree.get_children.return_value = ()
-            app.ftree.insert.side_effect = ['asset', 'subdomain', 'document', 'operation']
+            app.ftree.insert.side_effect = [f'row-{i}' for i in range(10)]
             app.sync_findings(force=True)
             app.sync_findings(inventory=True)
-            rows = [call.kwargs['values'] for call in app.ftree.insert.call_args_list[1:]]
+            calls = app.ftree.insert.call_args_list
+            groups = [call.kwargs['text'] for call in calls if 'text' in call.kwargs]
+            self.assertEqual(groups, ['APIs (2)', 'Informações e evidências (1)'])
+            rows = [call.kwargs['values'] for call in calls if 'text' not in call.kwargs]
             self.assertEqual(rows, [
+                ('INFORMATIVO', 'APIs', 'https://example.invalid/api/items · GET'),
+                ('INFORMATIVO', 'APIs', 'https://example.invalid/openapi.json'),
                 ('INFORMATIVO', 'Subdomínios', 'api.example.invalid'),
-                ('INFORMATIVO', 'Inventário de API', 'Documentação API · https://example.invalid/openapi.json'),
-                ('INFORMATIVO', 'Inventário de API', 'https://example.invalid/api/items · método GET'),
             ])
 
     def test_sqli_is_conditional_and_has_remediation(self):

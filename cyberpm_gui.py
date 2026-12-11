@@ -28,7 +28,8 @@ from urllib.parse import urlparse, urljoin
 from urllib.request import build_opener
 from api_probe import NoRedirect, probe
 from endpoint_inventory import is_static_asset
-from tool_results import imported_rows, summary as tool_summary
+from tool_results import imported_rows, summary as tool_summary, target_for
+from findings_view import organize as organize_findings, group_for, GROUPS, observation_evidence, scoped_url as view_scoped_url, saved_vulnerabilities
 
 ROOT = Path(__file__).resolve().parent
 from update_checker import display_version
@@ -132,15 +133,13 @@ def findings_inventory(base):
     except (ValueError, TypeError, AttributeError):
         pass
 
-    for relative in ('03_tech/waf.txt', '03_tech/tech.txt'):
-        for value in dict.fromkeys(line.strip() for line in lines(relative) if line.strip()):
-            value = re.sub(r'\x1b\[[0-9;]*m', '', value)
-            yield 'Tecnologias / WAF', value, base / relative
-
     yield from imported_rows(base)
 
     identifiers = '18_ident/dados_sensiveis_mascarados.tsv'
     for row in csv.DictReader(lines(identifiers), delimiter='\t'):
+        origin=row.get('URL de origem') or row.get('URL')
+        if origin and not view_scoped_url(origin,target):
+            continue
         if row.get('Tipo') and row.get('Valor'):
             yield 'Identificadores', f'{row["Tipo"]}: {row["Valor"]} · {row.get("Arquivo", "")}', base / identifiers
 
@@ -191,7 +190,8 @@ def findings_inventory(base):
 
 def collected_findings(base):
     """One offline snapshot shared by the list, counter and button."""
-    rows = {}
+    rows = []
+    target = target_for(base)
     try:
         lines = (base / 'achados.tsv').read_text(encoding='utf-8', errors='replace').splitlines()
     except OSError:
@@ -200,10 +200,26 @@ def collected_findings(base):
         parts = line.split('\t')
         if len(parts) >= 5:
             row = tuple(parts[:5])
-            rows.setdefault((row[2], row[3]), row)
+            evidence=Path(row[4])
+            if not evidence.is_absolute(): evidence=base/evidence
+            if evidence.is_file() and evidence.stat().st_size:
+                rows.append((row[0],target if row[1]==base.name else row[1],row[2],row[3],str(evidence)))
     for category, message, evidence in findings_inventory(base):
-        rows.setdefault((category, message), ('INFORMATIVO', base.name, category, message, str(evidence)))
-    return list(rows.values())
+        rows.append(('INFORMATIVO', target, category, message, str(evidence)))
+    # Consume only an existing verifier export; this view never executes tests.
+    for path in (base/'reports/verify_out.json',base/'verify_out.json'):
+        try:
+            verified=json.loads(path.read_text(encoding='utf-8'))
+            for item in verified.get('achados',[]):
+                if (not isinstance(item,dict) or item.get('veredito')!='confirmado'
+                    or not item.get('evidencia') or not item.get('reproducao')
+                    or not view_scoped_url(item.get('url',''),target)):
+                    continue
+                sev={'critico':'CRÍTICO','alto':'ALTO','medio':'MÉDIO','baixo':'BAIXO'}.get(item.get('severidade'),'INFORMATIVO')
+                rows.append((sev,target,'Confirmado — '+str(item.get('nome') or item.get('classe') or 'Verificador'),item['url'],str(path)))
+        except (OSError,ValueError,AttributeError,TypeError): pass
+    rows.extend(saved_vulnerabilities(base,target))
+    return organize_findings(rows,target)
 
 
 def finding_explanation(sev, cat, msg, evidence=''):
@@ -387,7 +403,7 @@ class Cyberpm:
         self.status_chip=tk.Label(head,textvariable=self.status,bg=PANEL2,fg=MUTED,font=(self.F,9),padx=10,pady=3)
         self.status_chip.pack(side='left',padx=16)
         tk.Label(head,textvariable=self.alert_count,bg=BG,fg=ORANGE,font=(self.F,12,'bold')).pack(side='right',padx=(6,0))
-        tk.Label(head,text='achados',bg=BG,fg=MUTED,font=(self.F,9)).pack(side='right',padx=(0,14))
+        tk.Label(head,text='confirmados',bg=BG,fg=MUTED,font=(self.F,9)).pack(side='right',padx=(0,14))
         tk.Label(head,textvariable=self.elapsed,bg=BG,fg=FG,font=(self.F,11,'bold')).pack(side='right',padx=(0,14))
 
         actions=tk.Frame(self.content_frame,bg=BG)
@@ -778,7 +794,11 @@ class Cyberpm:
 
     def script_listing(self, script, *args):
         try:
-            return subprocess.run(['bash', str(script), *args], check=True,
+            bash='bash'
+            if os.name=='nt':
+                git_bash=Path(os.environ.get('ProgramFiles','C:/Program Files'))/'Git/bin/bash.exe'
+                if git_bash.is_file(): bash=str(git_bash)
+            return subprocess.run([bash, str(script), *args], check=True,
                                   capture_output=True, text=True, timeout=5).stdout.splitlines()
         except (OSError, subprocess.SubprocessError) as error:
             messagebox.showerror('CyberPM', f'Não foi possível consultar o executor. {error}', parent=self.root)
@@ -911,7 +931,7 @@ class Cyberpm:
                     return any(line.strip() for line in stream)
             except OSError: return False
         self.sync_findings()
-        findings=base is not None and bool(collected_findings(base))
+        findings=base is not None and any(group_for(row[2]) in ('Achados confirmados','A validar') for row in collected_findings(base))
         js=any((has_lines(path, skip) for path,skip in (
             ('29_js/manifest.tsv',0), ('29_js/endpoints.tsv',1),
             ('29_js/segredos.tsv',1), ('18_ident/dados_sensiveis_mascarados.tsv',1))))
@@ -2337,8 +2357,8 @@ dl{margin:12px 0}dt{font-weight:700}dd{margin:2px 0 12px}
         pw=ttk.Panedwindow(w,orient='vertical'); pw.pack(fill='both',expand=True,padx=10,pady=10)
         top=tk.Frame(pw,bg=BG); bot=tk.Frame(pw,bg=BG); pw.add(top,weight=3); pw.add(bot,weight=3)
         self.ftree=ttk.Treeview(top,columns=('sev','cat','msg'),show='tree headings')
-        self.ftree.heading('#0',text='Ativo'); self.ftree.column('#0',width=180)
-        for col,t,wd in (('sev','Gravidade',120),('cat','Categoria',200),('msg','Achado',640)):
+        self.ftree.heading('#0',text='Grupo'); self.ftree.column('#0',width=220)
+        for col,t,wd in (('sev','Gravidade',100),('cat','Informação',170),('msg','Resultado no escopo',640)):
             self.ftree.heading(col,text=t); self.ftree.column(col,width=wd)
         for s,c in SEV_COLOR.items(): self.ftree.tag_configure(s,foreground=c)
         self.ftree.tag_configure('asset',foreground=ACCENT,font=(self.F,10,'bold'))
@@ -2355,25 +2375,30 @@ dl{margin:12px 0}dt{font-weight:700}dd{margin:2px 0 12px}
         base=Path(self.output_dir)
         rows=collected_findings(base)
         total=len(rows)
-        inventory_count=sum(row[0]=='INFORMATIVO' for row in rows)
-        if hasattr(self,'alert_count'): self.alert_count.set(str(total))
+        confirmed=sum(group_for(row[2])=='Achados confirmados' for row in rows)
+        pending=sum(group_for(row[2])=='A validar' for row in rows)
+        if hasattr(self,'alert_count'): self.alert_count.set(str(confirmed))
         if hasattr(self,'alert_banner'):
-            self.alert_banner.set(f'{total} registros em Achados · {inventory_count} informativos' if total else 'Sem achados ainda')
+            self.alert_banner.set(f'{confirmed} confirmados · {pending} a validar · {total-confirmed-pending} informações e recursos')
         if not hasattr(self,'ftree') or not self.ftree.winfo_exists(): return
         snapshot=(str(base),tuple(rows))
         if not force and getattr(self,'_findings_snapshot',None)==snapshot: return
         self.ftree.delete(*self.ftree.get_children())
         self.find_rows={}
+        self._finding_group_counts={group:sum(group_for(row[2])==group for row in rows) for group in GROUPS}
         for row in rows:
             self.insert_finding(*row)
         self.seen_findings=len(rows)
         self._findings_snapshot=snapshot
 
     def insert_finding(self,sev,asset,cat,msg,evid):
-        node=self.find_rows.get(asset)
+        group=group_for(cat)
+        key=('group',group)
+        node=self.find_rows.get(key)
         if not node:
-            node=self.ftree.insert('','end',text=asset,values=('','',asset),tags=('asset',),open=True)
-            self.find_rows[asset]=node
+            count=getattr(self,'_finding_group_counts',{}).get(group,0)
+            node=self.ftree.insert('','end',text=f'{group} ({count})',values=('','',''),tags=('asset',),open=group in ('Achados confirmados','A validar'))
+            self.find_rows[key]=node
         item=self.ftree.insert(node,'end',values=(sev,cat,msg),tags=(sev,))
         self.find_rows[item]=evid
         return item
@@ -2385,15 +2410,23 @@ dl{margin:12px 0}dt{font-weight:700}dd{margin:2px 0 12px}
         if self.ftree.get_children(it): return
         sev,cat,msg=self.ftree.item(it,'values'); evid=self.find_rows.get(it,''); ex,fix=know(cat,msg)
         self.detail.delete('1.0','end')
+        if group_for(cat) not in ('Achados confirmados','A validar'):
+            self.detail.insert('end',f'ALVO: {target_for(Path(self.output_dir))}\nGRUPO: {group_for(cat)}\nINFORMAÇÃO: {msg}\n\nEVIDÊNCIAS DA COLETA\n')
+            for path in evid.splitlines():
+                self.detail.insert('end',f'\nArquivo: {path}\n'+self.observation_evidence(path,msg)+'\n')
+            return
         item=finding_explanation(sev,cat,msg,evid)
         status,explanation=item['status'],item['reason']
         tool_key=cat.split(' — ',1)[0]
         self.detail.insert('end',f'CLASSIFICAÇÃO: {status}\nMOTIVO: {explanation}\nGRAVIDADE ORIGINAL: {sev}\nCATEGORIA: {cat}\nACHADO: {msg}\nFERRAMENTA: {TOOLS_BY_CATEGORY.get(tool_key,"Consultar log da fase")}\nEVIDÊNCIA: {evid}\n')
         self.detail.insert('end','\n── O QUE PODE ACONTECER ──\n'+item['impact']+'\n')
-        self.detail.insert('end','\n── COMO VERIFICAR / FERRAMENTA ──\n'+ex+'\n\n── COMO CORRIGIR ──\n'+fix+'\n\n── CONTEÚDO DA EVIDÊNCIA ──\n'+self.preview(evid))
+        self.detail.insert('end','\n── COMO VERIFICAR / FERRAMENTA ──\n'+ex+'\n\n── COMO CORRIGIR ──\n'+fix+'\n\n── CONTEÚDO DA EVIDÊNCIA ──\n'+'\n'.join(f'{path}\n{self.observation_evidence(path,msg)}' for path in evid.splitlines()))
         if cat=='CVE potencial':
             context=cve_guidance(msg,self.output_dir)
             self.detail.insert('1.0',context+'\n')
+
+    def observation_evidence(self,path,message):
+        return observation_evidence(path,message)
 
     def preview(self,path):
         if not path: return '(sem arquivo)'
