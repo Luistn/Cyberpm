@@ -40,7 +40,7 @@ class FindingsViewTests(unittest.TestCase):
             app.alert_banner = SimpleNamespace(set=banners.append)
             app.sync_findings()
             app.sync_findings()
-            self.assertEqual(counts, ["3", "3"])
+            self.assertEqual(counts, ["2", "2"])
             self.assertIn("0 vulnerabilidades confirmadas", banners[-1])
 
     def test_saved_api_responses_keep_status_attached_to_method(self):

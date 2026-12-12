@@ -31,7 +31,7 @@ class FindingsInventoryTests(unittest.TestCase):
             (base / '04_crawl/urls.txt').write_text(url + '\nhttps://example.invalid/new\n')
             app.sync_findings()
             self.assertEqual(len(visible), 2)
-            self.assertEqual(counts[-1], '2')
+            self.assertEqual(counts[-1], '1')
             app.sync_findings(force=True)
             self.assertEqual(len(visible), 2)
             (base / '04_crawl/urls.txt').write_text('')
@@ -74,7 +74,7 @@ class FindingsInventoryTests(unittest.TestCase):
             app.alert_count = SimpleNamespace(set=counts.append)
             app.sync_findings(inventory=True)
             app.sync_findings(inventory=True)
-            self.assertEqual(counts, ['3', '3'])
+            self.assertEqual(counts, ['1', '1'])
 
     def test_collected_resources_appear_without_vulnerability_rows(self):
         with tempfile.TemporaryDirectory() as directory:

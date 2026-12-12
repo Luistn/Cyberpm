@@ -29,7 +29,7 @@ from urllib.request import build_opener
 from api_probe import NoRedirect, probe
 from endpoint_inventory import is_static_asset
 from tool_results import imported_rows, summary as tool_summary, target_for
-from findings_view import organize as organize_findings, group_for, GROUPS, observation_evidence, scoped_url as view_scoped_url, saved_vulnerabilities, information_evidence
+from findings_view import organize as organize_findings, group_for, GROUPS, observation_evidence, scoped_url as view_scoped_url, saved_vulnerabilities, information_evidence, headline_count
 from ui.inventory_notifications import send_collection
 
 ROOT = Path(__file__).resolve().parent
@@ -300,6 +300,7 @@ class Cyberpm:
         root.option_add('*Text.exportSelection', False)
         self.F=pick_font()
         self.events=queue.Queue(); self.proc=None; self.started=None; self.running=False
+        self.paused_process=None; self.execution_paused_at=None; self.execution_paused_seconds=0
         self.phase_messages={n:[] for n,_ in PHASES}
         self.output_dir=None; self.phase_rows={}; self.seen_findings=0; self.find_rows={}; self.finished_phases=set(); self.current_phase=None; self.stop_requested=False; self.total_phases=29
         self.status=tk.StringVar(value='Pronto'); self.elapsed=tk.StringVar(value='00:00:00')
@@ -334,8 +335,7 @@ class Cyberpm:
         root.bind_all('<F1>', self.open_ctf_manual)
         self.window_visibility = WindowVisibility(root)
         self.refresh_ports()
-        self.result_blink_on=False
-        self.blink_results()
+        self.refresh_result_buttons()
         if self.output_dir: self.report_btn.configure(state='normal')
         root.after(150,self.poll); root.protocol('WM_DELETE_WINDOW',self.close)
 
@@ -921,8 +921,8 @@ class Cyberpm:
         label=f'Portas: {len(ports)} · {short_host}' if host else 'Portas: 0'
         self.ports_btn.configure(text=label,state='normal' if ports else 'disabled')
 
-    def blink_results(self):
-        """Highlight result buttons while their current inventory is nonempty."""
+    def refresh_result_buttons(self):
+        """Keep result buttons highlighted while their inventory is nonempty."""
         base=Path(self.output_dir) if self.output_dir else None
         def has_lines(relative, skip=0):
             if base is None: return False
@@ -939,12 +939,11 @@ class Cyberpm:
         if base is not None:
             self.refresh_ports()
         ports='disabled' not in self.ports_btn.state()
-        self.result_blink_on=not self.result_blink_on
         for button,available,normal in ((self.findings_btn,findings,'Accent.TButton'),
                                         (self.secrets_btn,js,'TButton'),
                                         (self.ports_btn,ports,'TButton')):
-            button.configure(style='ResultAlert.TButton' if available and self.result_blink_on else normal)
-        self.root.after(800,self.blink_results)
+            button.configure(style='ResultAlert.TButton' if available else normal)
+        self.root.after(800,self.refresh_result_buttons)
 
     def open_ports(self):
         if not self.output_dir: return
@@ -985,10 +984,11 @@ class Cyberpm:
             ):
                 args.append('--no-install')
             try:
+                if self.log_model.paused: self.toggle_log_pause()
                 proc=process.start(args, cwd=ROOT)
             except OSError as exc:
                 return messagebox.showerror('Portas',str(exc))
-            self.proc=proc; self.running=True; self.stop_requested=False; self.current_phase=None; self.started=time.time()
+            self.proc=proc; self.running=True; self.stop_requested=False; self.current_phase=None; self.started=time.time(); self.execution_paused_seconds=0; self.execution_paused_at=None
             self.start_btn.configure(state='disabled'); self.stop_btn.configure(state='normal'); self.report_btn.configure(state='disabled')
             self.status.set('Revisando portas'); self.status_chip.configure(fg=ACCENT)
             threading.Thread(target=process.read, args=(self.proc, self.events, clean), daemon=True).start(); self.root.after(1000,self.tick)
@@ -1566,7 +1566,7 @@ class Cyberpm:
         if hasattr(self,'ftree') and self.ftree.winfo_exists(): self.ftree.delete(*self.ftree.get_children())
         self.clear_log()
         for n in self.phase_rows: self.tree.set(self.phase_rows[n],'s','Selecionada' if n in phases else 'Ignorada')
-        self.running=True; self.started=time.time(); self.stop_btn.configure(state='normal'); self.start_btn.configure(state='disabled')
+        self.running=True; self.started=time.time(); self.execution_paused_seconds=0; self.execution_paused_at=None; self.stop_btn.configure(state='normal'); self.start_btn.configure(state='disabled')
         from tool_guide.catalog import startup_tool_status
 
         phase_plan = [
@@ -1583,6 +1583,7 @@ class Cyberpm:
         ]))
         self.ports_btn.configure(state='disabled',text='Portas: coletando')
         self.status.set('Executando'); self.status_chip.configure(fg=ACCENT)
+        if self.log_model.paused: self.toggle_log_pause()
         self.proc=process.start(args, cwd=ROOT)
         threading.Thread(target=process.read, args=(self.proc, self.events, clean), daemon=True).start(); self.root.after(1000,self.tick)
 
@@ -1627,6 +1628,8 @@ class Cyberpm:
 
     def stop(self):
         if not self.proc or self.proc.poll() is not None: return
+        if getattr(getattr(self,'log_model',None),'paused',False):
+            self.toggle_log_pause()
         self.stop_requested=True
         self.interrupted_phase=self.current_phase
         self.stop_brute()
@@ -1674,7 +1677,9 @@ class Cyberpm:
 
     def tick(self):
         if self.running and self.started:
-            e=int(time.time()-self.started); self.elapsed.set(f'{e//3600:02d}:{(e%3600)//60:02d}:{e%60:02d}')
+            now=getattr(self,'execution_paused_at',None) or time.time()
+            e=max(0,int(now-self.started-getattr(self,'execution_paused_seconds',0)))
+            self.elapsed.set(f'{e//3600:02d}:{(e%3600)//60:02d}:{e%60:02d}')
             self.root.after(1000,self.tick)
 
     def open_terminal_log(self):
@@ -1713,9 +1718,32 @@ class Cyberpm:
 
     def toggle_log_pause(self):
         if self.log_model.paused:
+            paused_proc=getattr(self,'paused_process',None)
+            if paused_proc is not None:
+                try:
+                    process.resume(paused_proc)
+                except OSError as exc:
+                    messagebox.showerror('Retomar execução',str(exc),parent=self.root)
+                    return
+            paused_at=getattr(self,'execution_paused_at',None)
+            if paused_at is not None:
+                self.execution_paused_seconds=getattr(self,'execution_paused_seconds',0)+time.time()-paused_at
+            self.execution_paused_at=None; self.paused_process=None
             self.log_pause_label.set('⏸')
             self.render_log_lines(self.log_model.resume())
+            if getattr(self,'running',False) and hasattr(self,'status'):
+                self.status.set('Executando')
         else:
+            proc=getattr(self,'proc',None)
+            if getattr(self,'running',False) and proc is not None and proc.poll() is None:
+                try:
+                    if not process.suspend(proc): return
+                except (OSError,ValueError) as exc:
+                    messagebox.showerror('Pausar execução',str(exc),parent=self.root)
+                    return
+                self.paused_process=proc
+                self.execution_paused_at=time.time()
+                if hasattr(self,'status'): self.status.set('Execução pausada')
             self.log_model.paused = True
             self.log_pause_label.set('▶')
 
@@ -1927,6 +1955,8 @@ class Cyberpm:
 
     def on_done(self,code):
         if not self.running: return
+        if getattr(getattr(self,'log_model',None),'paused',False):
+            self.toggle_log_pause()
         self.notify_collection_telegram()
         self.running=False; self.start_btn.configure(state='normal'); self.stop_btn.configure(state='disabled')
         self.refresh_ports()
@@ -2380,9 +2410,9 @@ dl{margin:12px 0}dt{font-weight:700}dd{margin:2px 0 12px}
         total=len(rows)
         confirmed=sum(group_for(row[2])=='Achados confirmados' for row in rows)
         pending=sum(group_for(row[2])=='A validar' for row in rows)
-        if hasattr(self,'alert_count'): self.alert_count.set(str(total))
+        if hasattr(self,'alert_count'): self.alert_count.set(str(headline_count(rows)))
         if hasattr(self,'alert_banner'):
-            self.alert_banner.set(f'{total} achados de coleta · {confirmed} vulnerabilidades confirmadas · {pending} a validar')
+            self.alert_banner.set(f'{headline_count(rows)} achados no painel · {total} registros nos grupos · {confirmed} vulnerabilidades confirmadas · {pending} a validar')
         if not hasattr(self,'ftree') or not self.ftree.winfo_exists(): return
         snapshot=(str(base),tuple(rows))
         if not force and getattr(self,'_findings_snapshot',None)==snapshot: return

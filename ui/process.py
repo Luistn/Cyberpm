@@ -6,6 +6,9 @@ import subprocess
 from contextlib import suppress
 from threading import Thread
 
+from ui.process_pause import resume
+from ui.process_pause import suspend as suspend
+
 
 def start(args, cwd):
     return subprocess.Popen(
@@ -28,10 +31,13 @@ def _signal_group(proc, sig):
 
 def interrupt(proc):
     if proc.poll() is None:
+        resume(proc)
         _signal_group(proc, signal.SIGINT)
 
 
 def _stop(proc, events):
+    with suppress(OSError):
+        resume(proc)
     _signal_group(proc, signal.SIGTERM)
     with suppress(subprocess.TimeoutExpired):
         proc.wait(timeout=1.5)

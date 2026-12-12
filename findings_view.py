@@ -183,6 +183,19 @@ def group_for(category):
     return "A validar"
 
 
+def headline_count(rows):
+    """Count collection groups once; retain individual security findings."""
+    collection = set()
+    findings = set()
+    for _, asset, category, message, _ in rows:
+        group = group_for(category)
+        if group in {"URLs", "APIs", "Informações do alvo"}:
+            collection.add(group)
+        else:
+            findings.add((asset, category, message))
+    return len(collection) + len(findings)
+
+
 def scoped_url(value, target):
     if not isinstance(value, str):
         return None
